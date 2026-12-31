@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: dabao
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: "npm install --omit=dev --no-audit --no-fund"
+    startCommand: "npm start"
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 22.11.0
+      - key: TURN_MS
+        value: 30000
+      - key: REVEAL_MS
+        value: 4500
+      - key: GRACE_MS
+        value: 60000
