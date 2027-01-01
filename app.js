@@ -647,6 +647,7 @@
               '<div class="panel-kicker">SOLO · ADAPTIVE AI</div>' +
               '<h1 class="setup-title">人机对战</h1>' +
               '<p class="setup-intro">选一位会读招的对手。它只看公开过的历史与当前物资，不会偷看你这回合选什么；每次交手都会更新本机的「读招档案」，越打越懂你。</p>' +
+              '<div class="ai-boost-note"><b>v0.3.1 三倍强化</b><span>读招成型速度 ×3 · 博弈计算量 ×3 · 随机失误 ÷3</span></div>' +
             '</div>' +
             '<div class="ai-orb" aria-hidden="true"><span>AI</span><b>读招中</b></div>' +
           '</div>' +
@@ -805,6 +806,7 @@
         playerState: L.states[0],
         turn: L.turn,
         previousKeys: L.history,
+        previousAiKeys: L.aiHistory,
         profile: app.aiProfile,
         difficulty: diff.id
       });
@@ -817,7 +819,7 @@
         key: AI.actionKey(action),
         difficulty: diff.id,
         predicted: AI.predict(app.aiProfile, {
-          state: L.states[0], turn: L.turn, previousKeys: L.history, difficulty: diff.id
+          state: L.states[0], turn: L.turn, previousKeys: L.history, previousAiKeys: L.aiHistory, difficulty: diff.id
         })
       };
     }
@@ -840,6 +842,7 @@
       aiAction: null,
       aiPlan: null,
       history: [],
+      aiHistory: [],
       lastRound: null,
       winnerSeat: null,
       sessionObserved: 0,
@@ -868,10 +871,13 @@
       state: beforePlayer,
       turn: L.turn,
       action: playerAction,
-      previousKeys: L.history
+      previousKeys: L.history,
+      previousAiKeys: L.aiHistory
     });
     const playerKey = AI.actionKey(playerAction);
+    const aiKey = AI.actionKey(aiAction);
     L.history.push(playerKey);
+    L.aiHistory.push(aiKey);
     L.sessionObserved += 1;
 
     const top = L.aiPlan && L.aiPlan.predicted && L.aiPlan.predicted.top;
@@ -1056,7 +1062,7 @@
       }
     }
     const iceBadge = side.ice > 0
-      ? '<span class="ice-badge" title="已装备冰刺：下次出兵器会自动消耗，本次兵器等级 +2"><b>冰</b>冰刺×' + side.ice + '</span>'
+      ? '<span class="ice-badge" title="已装备冰刺：下次出任意兵器会自动消耗，本次兵器等级 +2；仍需正常兑换或用库存出兵器，强化后超过 3 级才能击碎木盾"><b>冰</b>冰刺×' + side.ice + '</span>'
       : '';
     return '<div class="fighter-plate fighter-plate--' + position + '">' +
       '<div class="fighter-head">' +
@@ -1095,7 +1101,10 @@
       let auto = (lr.autoSeats && lr.autoSeats.indexOf(side.seat) !== -1) ? '<span class="auto-tag">超时 · 自动出宝</span>' : '';
       let meta;
       if (def.kind === 'weapon') {
-        meta = '<span class="reveal-level">' + escapeHtml(levelLabel(def.level)) + ' 级' + (act.mode === 'stock' ? ' · 库存' : '') + '</span>';
+        const levelText = act.enhanced
+          ? levelLabel(def.level) + '→' + levelLabel(act.level == null ? def.level + 2 : act.level)
+          : levelLabel(def.level);
+        meta = '<span class="reveal-level">' + escapeHtml(levelText) + ' 级' + (act.mode === 'stock' ? ' · 库存' : '') + '</span>';
       } else {
         meta = '<span class="reveal-level">' + (def.kind === 'special' ? '奇招' : '物资动作') + '</span>';
       }
@@ -1204,6 +1213,10 @@
       specials: { title: '奇招 · 弹与要', hint: '不耗物资，各有用处', ids: R.SPECIAL_IDS, grid: ' pick-grid--specials' }
     }[menu];
     if (!config) return commandGridHtml();
+    const iceArmed = menu === 'weapons' && state && state.ice > 0;
+    const iceBanner = iceArmed
+      ? '<div class="ice-boost-banner"><b>冰</b><span>已装备冰刺：本次出任意兵器会自动消耗，<strong>等级 +2</strong>。兵器的兑换/库存消耗照常；强化后超过 3 级才能击碎木盾。</span></div>'
+      : '';
     const tiles = config.ids.map(function (id) {
       const def = R.DEFS[id];
       let unavailable = false;
@@ -1213,7 +1226,12 @@
         const modes = getWeaponModes(state, id);
         unavailable = modes.length === 0;
         const stock = state.stock[id] || 0;
-        levelTag = '<span class="pick-level">' + escapeHtml(levelLabel(def.level)) + '级</span>';
+        if (state.ice > 0) {
+          const boostedLevel = def.level + 2;
+          levelTag = '<span class="pick-level is-ice-boost" title="冰刺装备自动强化：' + escapeHtml(levelLabel(def.level)) + ' 级 → ' + escapeHtml(levelLabel(boostedLevel)) + ' 级">' + escapeHtml(levelLabel(def.level)) + '→' + escapeHtml(levelLabel(boostedLevel)) + '级</span>';
+        } else {
+          levelTag = '<span class="pick-level">' + escapeHtml(levelLabel(def.level)) + '级</span>';
+        }
         meta = '<span class="pick-cost">' + escapeHtml(def.costText) + (def.id === 'ba' ? ' · 出1余1' : '') + (stock > 0 ? ' · 库存×' + stock : '') + '</span>';
       } else {
         meta = '<span class="pick-tagline">' + escapeHtml(def.tagline) + '</span>';
@@ -1225,6 +1243,7 @@
     }).join('');
     return '<div class="submenu">' +
       '<div class="submenu-head"><button class="submenu-back" type="button" data-action="menu-back">← 返回</button><h3 class="submenu-title">' + config.title + '</h3><span class="submenu-hint">' + config.hint + '</span></div>' +
+      iceBanner +
       '<div class="pick-grid' + config.grid + '">' + tiles + '</div>' +
     '</div>';
   }
@@ -1241,6 +1260,8 @@
       if (modes.indexOf(app.ui.selectedMode) === -1) app.ui.selectedMode = modes[0];
     }
     const mode = app.ui.selectedMode;
+    const iceArmed = def.kind === 'weapon' && state.ice > 0;
+    const boostedLevel = def.level + 2;
     let options = '';
     let note = '';
     let costShort = '';
@@ -1252,20 +1273,24 @@
         }).join('') + '</div>';
       }
       if (mode === 'stock') {
-        note = '将消耗库存中的 1 张【' + escapeHtml(def.name) + '】。' + (state.ice > 0 ? ' 身上的冰刺装备会自动消耗，本次等级 +2。' : '');
+        note = '将消耗库存中的 1 张【' + escapeHtml(def.name) + '】。';
         costShort = '库存 ×1';
       } else {
         note = def.id === 'ba'
           ? '兑换 2 张【拔】，本回合出一张，余 1 张留在库存。'
           : '兑换 1 张，当回合立即打出。';
-        if (state.ice > 0) note += ' 会自动消耗冰刺装备，使本次等级 +2。';
         costShort = '消耗 ' + def.costText;
+      }
+      if (iceArmed) {
+        note += ' 冰刺装备自动消耗：本次等级 ' + escapeHtml(levelLabel(def.level)) + ' → ' + escapeHtml(levelLabel(boostedLevel)) + '。' +
+          (boostedLevel > 3 ? '已超过 3 级，可击碎木盾。' : '还没超过 3 级，打不碎木盾。');
       }
     } else {
       note = '此动作不消耗库存，会占用本回合唯一动作。';
       costShort = '不耗库存';
     }
     let levelTag = def.kind === 'weapon' ? '<span class="rule-level">' + escapeHtml(levelLabel(def.level)) + ' 级</span>' : '';
+    if (iceArmed) levelTag = '<span class="rule-level is-ice">' + escapeHtml(levelLabel(def.level)) + ' → ' + escapeHtml(levelLabel(boostedLevel)) + ' 级</span>';
     return '<div class="confirm-panel">' +
       '<div class="confirm-head">' + sealHtml(def) +
         '<div class="confirm-head-text"><strong class="confirm-title">' + escapeHtml(def.name) + ' ' + levelTag + '</strong><span class="confirm-tagline">' + escapeHtml(def.tagline) + '</span></div>' +
@@ -1299,7 +1324,9 @@
       if (!act) return '';
       const def = R.DEFS[act.id];
       let detail;
-      if (def.kind === 'weapon') detail = levelLabel(def.level) + ' 级' + (act.enhanced ? ' +2' : '');
+      if (def.kind === 'weapon') detail = act.enhanced
+        ? levelLabel(def.level) + '→' + levelLabel(act.level == null ? def.level + 2 : act.level) + ' 级'
+        : levelLabel(def.level) + ' 级';
       else detail = def.kind === 'special' ? '奇招' : '物资动作';
       const auto = (lr.autoSeats && lr.autoSeats.indexOf(side.seat) !== -1) ? '<em class="report-auto">超时自动</em>' : '';
       return '<div class="report-move">' +
