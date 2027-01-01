@@ -9,7 +9,19 @@
   const toastRoot = document.getElementById('toastRoot');
 
   if (!R || !AI) {
-    screenEl.innerHTML = '<div class="boot-screen"><span class="boot-seal">堡</span><p>规则引擎加载失败，请刷新页面重试。</p></div>';
+    const missing = [R ? 'shared/ai.js' : 'shared/rules.js'];
+    const hint = location.protocol === 'file:'
+      ? '你正在直接打开 HTML 文件，浏览器不会自动去找上层的 shared 文件夹。请改用 http://localhost:3000/（先双击启动游戏.cmd），或使用压缩包里的静态版。'
+      : '请确认 index.html 同级的 shared 文件夹里同时有 rules.js 和 ai.js，并把整个 shared 文件夹一起上传到网站或 GitHub Pages 根目录。';
+    const pill = document.getElementById('netPill');
+    if (pill) {
+      pill.className = 'net-pill is-offline';
+      const span = pill.querySelector('span');
+      if (span) span.textContent = '加载失败';
+    }
+    screenEl.innerHTML = '<div class="boot-screen"><span class="boot-seal">堡</span>' +
+      '<p>游戏脚本加载失败：缺少 ' + missing.join('、') + '。</p>' +
+      '<p class="boot-help">' + hint + '</p></div>';
     return;
   }
 

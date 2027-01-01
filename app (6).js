@@ -9,7 +9,19 @@
   const toastRoot = document.getElementById('toastRoot');
 
   if (!R || !AI) {
-    screenEl.innerHTML = '<div class="boot-screen"><span class="boot-seal">堡</span><p>规则引擎加载失败，请刷新页面重试。</p></div>';
+    const missing = [R ? 'shared/ai.js' : 'shared/rules.js'];
+    const hint = location.protocol === 'file:'
+      ? '你正在直接打开 HTML 文件，浏览器不会自动去找上层的 shared 文件夹。请改用 http://localhost:3000/（先双击启动游戏.cmd），或使用压缩包里的静态版。'
+      : '请确认 index.html 同级的 shared 文件夹里同时有 rules.js 和 ai.js，并把整个 shared 文件夹一起上传到网站或 GitHub Pages 根目录。';
+    const pill = document.getElementById('netPill');
+    if (pill) {
+      pill.className = 'net-pill is-offline';
+      const span = pill.querySelector('span');
+      if (span) span.textContent = '加载失败';
+    }
+    screenEl.innerHTML = '<div class="boot-screen"><span class="boot-seal">堡</span>' +
+      '<p>游戏脚本加载失败：缺少 ' + missing.join('、') + '。</p>' +
+      '<p class="boot-help">' + hint + '</p></div>';
     return;
   }
 
@@ -71,6 +83,10 @@
 
   function isAppShell() {
     return location.protocol === 'file:';
+  }
+
+  function isGithubPagesHost() {
+    return /\.github\.io$/i.test(location.hostname);
   }
 
   function $(selector, root) { return (root || document).querySelector(selector); }
@@ -145,6 +161,7 @@
     lobby: { rooms: [], online: 0 },
     info: { lanUrls: [], turnMs: 30000, revealMs: 4500, graceMs: 60000, port: 0 },
     infoLoaded: false,
+    staticHost: false,
     room: null,
     local: null,
     ai: null,
@@ -169,6 +186,12 @@
     connect: function () {
       if (app.ws && (app.ws.readyState === 0 || app.ws.readyState === 1)) return;
       if (location.protocol === 'file:') {
+        app.connecting = false;
+        app.connected = false;
+        updateNetUI();
+        return;
+      }
+      if (app.staticHost) {
         app.connecting = false;
         app.connected = false;
         updateNetUI();
@@ -246,6 +269,7 @@
   function scheduleReconnect() {
     if (!app.reconnectEnabled || app.reconnectTimer) return;
     if (location.protocol === 'file:') return;
+    if (app.staticHost) return;
     const delay = Math.min(8000, 650 * Math.pow(2, Math.min(app.reconnectAttempt, 4)));
     app.reconnectAttempt += 1;
     app.reconnectTimer = setTimeout(function () {
@@ -280,6 +304,10 @@
 
   function requireOnline() {
     if (app.connected) return true;
+    if (app.staticHost) {
+      toast('当前是纯静态网站：可以玩人机对战和同屏双人；实时联机需要部署 Node 服务器。', 'error');
+      return false;
+    }
     toast(app.connecting ? '还在连接服务器，请稍等…' : '未连接到联机服务器。本地同屏仍然可以玩。', 'error');
     if (!app.connecting && app.reconnectEnabled && location.protocol !== 'file:') Net.connect();
     return false;
@@ -406,6 +434,7 @@
   }
 
   function lanChipsHtml() {
+    if (app.staticHost) return '<span class="status-note">静态托管 · 无联机服务器</span>';
     if (!isLocalOrigin()) return '<span class="status-note">公网联机 · 分享首页链接或房间码即可加入</span>';
     const urls = (app.info && app.info.lanUrls) || [];
     if (!urls.length) return '<span class="status-note">正在读取本机局域网地址…</span>';
@@ -428,25 +457,53 @@
     updateNetUI();
   }
 
+  function staticHomePanelsHtml() {
+    const rounds = app.aiProfile.rounds || 0;
+    return '<div class="home-grid">' +
+      '<article class="panel app-panel">' +
+        '<div class="panel-head"><div><div class="panel-kicker">SOLO · ADAPTIVE AI</div><h2>会学习的人机对战</h2></div><span class="pill">静态可用</span></div>' +
+        '<p class="app-panel-desc">四档难度，从“初出茅庐”到“一代宗师”。AI 会记住你的公开出招习惯，下一次再用同一本读招笔记对付你。</p>' +
+        '<ul class="app-points"><li>AI 先锁定自己的招，不会偷看本回合选择</li><li>本机已观察 ' + rounds + ' 回合，读招档案可随时清空</li><li>纯本地运行，不需要联网或登录</li></ul>' +
+        '<button class="btn btn-teal btn-lg btn-block" type="button" data-action="open-ai-setup">打开人机对战</button>' +
+      '</article>' +
+      '<article class="panel app-panel">' +
+        '<div class="panel-head"><div><div class="panel-kicker">STATIC HOSTING</div><h2>实时联机需要 Node 服务器</h2></div><span class="pill">不含后端</span></div>' +
+        '<p class="app-panel-desc">GitHub Pages 只能托管静态文件，不能运行 <code>server.js</code> 或 WebSocket。公开大厅、房间码、快速匹配在这里不会工作；需要实时联机时，请把完整项目部署到 Render 或云主机。</p>' +
+        '<ul class="app-points"><li>这个页面可以直接玩人机对战、同屏双人与规则图鉴</li><li>读招档案只保存在当前浏览器</li><li>同屏双人仍是同一台设备轮流暗选，不需要联网</li></ul>' +
+        '<button class="btn btn-primary btn-lg btn-block" type="button" data-action="open-local-setup">开始同屏双人</button>' +
+      '</article>' +
+    '</div>';
+  }
+
   function renderHome() {
     const appShell = isAppShell();
+    const staticHost = app.staticHost;
     const localContext = isLocalOrigin();
-    const lanTitle = localContext ? '同一 Wi-Fi 双设备联机' : '公网联机已就绪';
-    const lanDesc = localContext
-      ? '让朋友连同一个 Wi-Fi，在浏览器打开下面的地址，再输入房间码或从大厅应战。'
-      : '把本页链接或房间码发给朋友，对方用浏览器打开就能加入对战。';
+    const lanTitle = staticHost ? '这是纯静态托管' : localContext ? '同一 Wi-Fi 双设备联机' : '公网联机已就绪';
+    const lanDesc = staticHost
+      ? '人机对战与同屏双人可直接玩；实时联机需要支持 Node + WebSocket 的服务器（Render / 云主机等）。'
+      : localContext
+        ? '让朋友连同一个 Wi-Fi，在浏览器打开下面的地址，再输入房间码或从大厅应战。'
+        : '把本页链接或房间码发给朋友，对方用浏览器打开就能加入对战。';
     const heroActions = appShell
       ? '<button class="btn btn-teal btn-xl" type="button" data-action="open-ai-setup">人机对战 <span aria-hidden="true">→</span></button>' +
         '<button class="btn btn-primary btn-xl" type="button" data-action="open-local-setup">同屏双人</button>' +
         '<a class="btn btn-outline btn-xl" href="dabao://online">联网对战</a>'
+      : staticHost
+        ? '<button class="btn btn-teal btn-xl" type="button" data-action="open-ai-setup">人机对战 <span aria-hidden="true">→</span></button>' +
+          '<button class="btn btn-primary btn-xl" type="button" data-action="open-local-setup">同屏双人</button>'
       : '<button class="btn btn-teal btn-xl" type="button" data-action="open-ai-setup">人机对战 <span aria-hidden="true">→</span></button>' +
         '<button class="btn btn-primary btn-xl" type="button" data-action="quick-match">快速匹配</button>' +
         '<button class="btn btn-outline btn-xl" type="button" data-action="open-local-setup">同屏双人</button>';
     const heroDesc = appShell
       ? '安卓离线版已内置全部玩法：人机对战与同屏双人无需联网；联网对战时填写已部署的打堡服务器地址，即可进入大厅与别人对战。'
+      : staticHost
+        ? '当前是 GitHub Pages 静态版：人机对战、同屏双人与规则都能离线玩。<br>实时联机需要另把完整项目部署到支持 Node 的服务器。'
       : '宝可梦式战斗舞台，换成一场斗智斗勇的兵器克制对决。<br>攒物资、兑兵器、破木盾、捉瞬间；也能和会读招、越打越懂你的 AI 过招。';
     const heroTags = appShell
       ? '<span>安卓离线版</span><span>卡通汉堡角色</span><span>人机对战</span><span>同屏双人</span><span>联网对战</span>'
+      : staticHost
+        ? '<span>GitHub Pages 静态版</span><span>人机对战 · 四档难度</span><span>会学习的 AI</span><span>本地同屏双人</span><span>触屏出招</span>'
       : '<span>电脑与手机浏览器</span><span>人机对战 · 四档难度</span><span>会学习的 AI</span><span>触屏出招</span><span>本地同屏双人</span><span>房间码与公开大厅</span>';
     const homePanels = appShell
       ? '<div class="home-grid home-grid--app">' +
@@ -463,6 +520,7 @@
             '<p class="app-help">点击后填写服务器地址，例如 <code>https://你的域名/</code> 或局域网 <code>http://电脑IP:3000/</code>。进入联机页面后，按系统返回键可回到离线版。</p>' +
           '</article>' +
         '</div>'
+      : staticHost ? staticHomePanelsHtml()
       : '<div class="home-grid">' +
           '<article class="panel lobby-panel">' +
             '<div class="panel-head"><div><div class="panel-kicker">LIVE LOBBY</div><h2>公开大厅</h2></div><div class="online-counter"><i></i><span id="lobbyCount">' + (app.lobby.online || 0) + ' 人在线</span></div></div>' +
@@ -493,6 +551,8 @@
         '</div>';
     const homeFoot = appShell
       ? '<div class="home-foot"><span>打堡 · 万象兵器谱 — 安卓版</span><span>支持 Android 7.0 及以上 · 横竖屏均可游玩</span></div>'
+      : staticHost
+        ? '<div class="home-foot"><span>打堡 · 万象兵器谱 — GitHub Pages 静态版</span><span>人机对战、同屏双人与规则可用 · 实时联机需 Node 服务器</span></div>'
       : '<div class="home-foot"><span>打堡 · 万象兵器谱 — 规则已按对局确认稿实现</span><span>本地开战：双击「启动游戏.cmd」或运行 node server.js</span></div>';
     screenEl.innerHTML =
       '<section class="home">' +
@@ -1992,7 +2052,8 @@
       }
       let cls = 'is-offline';
       let text = '离线 · 重连中';
-      if (app.connected) { cls = 'is-online'; text = '在线 · ' + (app.lobby.online || 0) + ' 人'; }
+      if (app.staticHost) { cls = 'is-app'; text = '静态版 · 仅本地玩法'; }
+      else if (app.connected) { cls = 'is-online'; text = '在线 · ' + (app.lobby.online || 0) + ' 人'; }
       else if (app.connecting) { cls = 'is-connecting'; text = '连接中…'; }
       else if (!app.reconnectEnabled) { cls = 'is-offline'; text = '连接被接管'; }
       pill.className = 'net-pill ' + cls;
@@ -2001,7 +2062,8 @@
     }
     const note = document.getElementById('playStatusNote');
     if (note) {
-      if (app.connected) note.textContent = '已连接 · 实时对局';
+      if (app.staticHost) note.textContent = '静态托管 · 联机需 Node 服务器';
+      else if (app.connected) note.textContent = '已连接 · 实时对局';
       else if (app.connecting) note.textContent = '正在连接服务器…';
       else note.textContent = '未连接 · 正在重试';
     }
@@ -2031,17 +2093,33 @@
     updateNetUI();
   }
 
+  function markStaticHost() {
+    const first = !app.staticHost;
+    app.staticHost = true;
+    app.infoLoaded = false;
+    app.connecting = false;
+    app.connected = false;
+    updateNetUI();
+    if (first && app.screen === 'home') render();
+    else updateLanStrip();
+  }
+
   function fetchInfo() {
-    if (location.protocol === 'file:') return;
-    fetch('api/info', { headers: { 'Accept': 'application/json' } })
+    if (location.protocol === 'file:') return Promise.resolve(false);
+    return fetch('api/info', { headers: { 'Accept': 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (info) {
-        if (!info) return;
+        if (!info) { markStaticHost(); return false; }
         app.info = Object.assign({}, app.info, info);
         app.infoLoaded = true;
+        app.staticHost = false;
         updateLanStrip();
+        return true;
       })
-      .catch(function () {});
+      .catch(function () {
+        markStaticHost();
+        return false;
+      });
   }
 
   function boot() {
@@ -2058,9 +2136,11 @@
       }
     } catch (_) {}
 
-    fetchInfo();
+    if (isGithubPagesHost()) app.staticHost = true;
     render();
-    if (!isAppShell()) Net.connect();
+    if (!isAppShell() && !app.staticHost) {
+      fetchInfo().then(function (ok) { if (ok) Net.connect(); });
+    }
     setInterval(tickTimers, 200);
   }
 
