@@ -4,6 +4,8 @@
 
   const R = window.DabaoRules;
   const AI = window.DabaoAI;
+  const ANN = window.DabaoAnnouncements || null;
+  const ANNOUNCEMENT_SEEN_KEY = 'dabao.announcements.seen.v1';
   const screenEl = document.getElementById('screen');
   const modalRoot = document.getElementById('modalRoot');
   const toastRoot = document.getElementById('toastRoot');
@@ -54,6 +56,48 @@
     try { localStorage.setItem(key, value); } catch (_) {}
   }
 
+  function announcementReleases() {
+    return ANN && Array.isArray(ANN.releases) ? ANN.releases : [];
+  }
+
+  function latestAnnouncement() {
+    return ANN && ANN.latest ? ANN.latest : null;
+  }
+
+  function loadAnnouncementSeenVersion() {
+    if (!ANN) return '';
+    return ANN.normalizeVersion(stringStore(ANNOUNCEMENT_SEEN_KEY, ''));
+  }
+
+  function hasUnreadAnnouncement() {
+    const latest = latestAnnouncement();
+    if (!latest || !ANN) return false;
+    return ANN.isNewer(latest.version, loadAnnouncementSeenVersion());
+  }
+
+  function markAnnouncementsSeen() {
+    const latest = latestAnnouncement();
+    if (!latest || !hasUnreadAnnouncement()) return;
+    storeSet(ANNOUNCEMENT_SEEN_KEY, latest.version);
+  }
+
+  function syncAnnouncementUI() {
+    const latest = latestAnnouncement();
+    const unread = !!latest && hasUnreadAnnouncement();
+    const noticeBtn = document.getElementById('noticeBtn');
+    if (noticeBtn) {
+      noticeBtn.hidden = !latest;
+      noticeBtn.classList.toggle('is-unread', unread);
+      noticeBtn.setAttribute('aria-label', unread ? '更新公告（有新内容）' : '更新公告');
+    }
+    const homeNotice = document.getElementById('homeNotice');
+    if (homeNotice) {
+      homeNotice.classList.toggle('is-unread', unread);
+      const flag = homeNotice.querySelector('.home-notice-flag');
+      if (flag) flag.hidden = !unread;
+    }
+  }
+
   function validAiDifficulty(id) {
     for (const d of AI.DIFFICULTIES) if (d.id === id) return id;
     return 'adept';
@@ -67,6 +111,64 @@
 
   function persistAiProfile() {
     storeSet('dabao.ai.profile.v1', JSON.stringify(app.aiProfile));
+  }
+
+  const AI_UPLOAD_QUEUE_KEY = 'dabao.ai.upload.queue.v1';
+  const AI_UPLOAD_META_KEY = 'dabao.ai.upload.meta.v1';
+  const AI_UPLOAD_CONSENT_KEY = 'dabao.ai.upload.consent.v1';
+  const AI_UPLOAD_CLIENT_KEY = 'dabao.ai.upload.client.v1';
+  const AI_UPLOAD_MAX_QUEUE = 8;
+
+  function randomLocalId(prefix) {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (_) {}
+    return (prefix || 'id') + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function loadAiUploadConsent() {
+    return stringStore(AI_UPLOAD_CONSENT_KEY, '1') !== '0';
+  }
+
+  function loadAiUploadClientId() {
+    let id = stringStore(AI_UPLOAD_CLIENT_KEY, '');
+    if (!/^[A-Za-z0-9._-]{8,80}$/.test(id)) {
+      id = 'device-' + randomLocalId('device');
+      storeSet(AI_UPLOAD_CLIENT_KEY, id);
+    }
+    return id;
+  }
+
+  function loadAiUploadQueue() {
+    const raw = stringStore(AI_UPLOAD_QUEUE_KEY, '');
+    if (!raw) return [];
+    try {
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) return [];
+      return list.filter(function (item) {
+        return item && typeof item === 'object' && Number(item.version) === 1 &&
+          Array.isArray(item.playerMoves) && Array.isArray(item.aiMoves);
+      }).slice(-AI_UPLOAD_MAX_QUEUE);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function loadAiUploadMeta() {
+    const meta = { okCount: 0, lastOkAt: 0, lastIssueUrl: '' };
+    const raw = stringStore(AI_UPLOAD_META_KEY, '');
+    if (!raw) return meta;
+    try {
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') {
+        meta.okCount = Math.max(0, Math.floor(Number(saved.okCount) || 0));
+        meta.lastOkAt = Number(saved.lastOkAt) > 0 ? Number(saved.lastOkAt) : 0;
+        if (typeof saved.lastIssueUrl === 'string' && /^https?:\/\//i.test(saved.lastIssueUrl)) {
+          meta.lastIssueUrl = saved.lastIssueUrl;
+        }
+      }
+    } catch (_) {}
+    return meta;
   }
 
   function firstChar(name) {
@@ -167,6 +269,18 @@
     ai: null,
     aiProfile: loadAiProfile(),
     aiDifficulty: validAiDifficulty(stringStore('dabao.ai.difficulty', 'adept')),
+    aiUpload: {
+      consent: loadAiUploadConsent(),
+      clientId: loadAiUploadClientId(),
+      queue: loadAiUploadQueue(),
+      meta: loadAiUploadMeta(),
+      uploading: false,
+      lastError: '',
+      lastErrorCode: '',
+      retryCount: 0,
+      retryTimer: null,
+      lastAttemptAt: 0
+    },
     localNames: {
       a: cleanPlayerName(stringStore('dabao.local.a', '') || '青岚'),
       b: cleanPlayerName(stringStore('dabao.local.b', '') || '赤焰')
@@ -311,6 +425,238 @@
     toast(app.connecting ? '还在连接服务器，请稍等…' : '未连接到联机服务器。本地同屏仍然可以玩。', 'error');
     if (!app.connecting && app.reconnectEnabled && location.protocol !== 'file:') Net.connect();
     return false;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * AI 读招档案回传（每局结束 → 服务端 → GitHub Issues）
+   * Token 只存在服务端；这里只发送一份可公开的对局记录快照。
+   * ------------------------------------------------------------------ */
+
+  function aiUploadConfiguredEndpoint() {
+    const raw = typeof window.DABAO_AI_UPLOAD_ENDPOINT === 'string' ? window.DABAO_AI_UPLOAD_ENDPOINT.trim() : '';
+    if (!raw) return '';
+    try {
+      const url = new URL(raw, location.href);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+      if (/\/$/.test(url.pathname)) url.pathname += 'api/ai-records';
+      return url.href;
+    } catch (_) { return ''; }
+  }
+
+  function aiUploadEndpoint() {
+    const configured = aiUploadConfiguredEndpoint();
+    if (configured) return configured;
+    if (isAppShell() || app.staticHost) return '';
+    return location.origin + '/api/ai-records';
+  }
+
+  function aiUploadAvailable() {
+    if (aiUploadConfiguredEndpoint()) return true;
+    if (isAppShell() || app.staticHost) return false;
+    return !!(app.infoLoaded && app.info.aiRecordUpload === true);
+  }
+
+  function aiUploadStatusInfo() {
+    const up = app.aiUpload;
+    if (!aiUploadAvailable()) {
+      return { tone: 'off', title: '云端回传未开启', detail: '读招档案只保存在这台设备的浏览器里。' };
+    }
+    if (!up.consent) {
+      return { tone: 'off', title: '自动回传已关闭', detail: '读招档案只保存在本机。重新开启后，下一局打完才会回传。' };
+    }
+    if (up.uploading) {
+      return { tone: 'busy', title: '正在回传上一局…', detail: '本机档案已经保存，回传不会影响继续对战。' };
+    }
+    if (up.lastError) {
+      let detail = '原因：' + up.lastError + ' 本地读招档案不受影响。';
+      if (up.queue.length) detail += ' 还有 ' + up.queue.length + ' 局待回传。';
+      return { tone: 'error', title: '回传失败', detail: detail };
+    }
+    if (up.meta.okCount > 0) {
+      return { tone: 'ok', title: '已回传 ' + up.meta.okCount + ' 局', detail: '读招档案同时保存在本机，每局结束都会继续自动回传。' };
+    }
+    return {
+      tone: 'idle',
+      title: '每局结束自动回传 GitHub',
+      detail: '会发送称号、难度、胜负、本局出招与读招档案快照到开发者配置的仓库；公开仓库中的记录任何人都能看到。'
+    };
+  }
+
+  function aiUploadStatusHtml() {
+    const up = app.aiUpload;
+    const info = aiUploadStatusInfo();
+    let actions = '';
+    if (aiUploadAvailable()) {
+      if (up.consent && up.lastError && up.queue.length) {
+        actions += '<button class="text-btn" type="button" data-action="retry-ai-upload">重试回传</button>';
+      }
+      actions += '<button class="text-btn" type="button" data-action="toggle-ai-upload">' +
+        (up.consent ? '关闭自动回传' : '开启自动回传') + '</button>';
+    }
+    const link = up.meta.lastIssueUrl
+      ? '<a class="ai-upload-link" href="' + escapeHtml(up.meta.lastIssueUrl) + '" target="_blank" rel="noopener noreferrer">查看最近一次记录 ↗</a>'
+      : '';
+    return '<div class="ai-upload-note is-' + info.tone + '" role="status">' +
+      '<div class="ai-upload-copy"><strong>' + escapeHtml(info.title) + '</strong><small>' + escapeHtml(info.detail) + '</small>' + link + '</div>' +
+      (actions ? '<div class="ai-upload-actions">' + actions + '</div>' : '') +
+    '</div>';
+  }
+
+  function aiUploadPanelHtml() {
+    return '<div id="aiUploadStatus" class="ai-upload-status" aria-live="polite">' + aiUploadStatusHtml() + '</div>';
+  }
+
+  function aiPrivacyTextHtml() {
+    let lead;
+    if (aiUploadAvailable()) {
+      lead = app.aiUpload.consent
+        ? '云端回传已开启：每局结束后会把你的称号、难度、胜负、本局出招与当前读招档案快照提交到开发者配置的 GitHub 仓库（公开仓库中的记录任何人都能看到）。'
+        : '自动回传已关闭：读招档案只保存在这台设备的浏览器里。';
+    } else {
+      lead = '读招档案只保存在这台设备的浏览器里。';
+    }
+    return lead + ' AI 本回合的出招在你确认前已经锁定，读取不到你的选择。';
+  }
+
+  function updateAiUploadStatusDom() {
+    const host = document.getElementById('aiUploadStatus');
+    if (host) host.innerHTML = aiUploadStatusHtml();
+    const privacy = document.getElementById('aiPrivacyNote');
+    if (privacy) privacy.textContent = aiPrivacyTextHtml();
+  }
+
+  function saveAiUploadQueue() {
+    try {
+      storeSet(AI_UPLOAD_QUEUE_KEY, app.aiUpload.queue.length ? JSON.stringify(app.aiUpload.queue) : '');
+    } catch (_) {}
+  }
+
+  function saveAiUploadMeta() {
+    try { storeSet(AI_UPLOAD_META_KEY, JSON.stringify(app.aiUpload.meta)); } catch (_) {}
+  }
+
+  function buildAiUploadRecord(L, winnerSeat) {
+    return {
+      version: 1,
+      submissionId: 'sub-' + randomLocalId('sub'),
+      clientId: app.aiUpload.clientId,
+      playerName: cleanPlayerName(L.names && L.names[0]),
+      difficulty: L.difficulty,
+      result: winnerSeat === 0 ? 'player' : 'ai',
+      playedAt: Date.now(),
+      turns: L.history.length,
+      playerMoves: L.history.slice(),
+      aiMoves: L.aiHistory.slice(),
+      profile: AI.normalizeProfile(app.aiProfile)
+    };
+  }
+
+  function scheduleAiUploadRetry() {
+    const up = app.aiUpload;
+    if (up.retryTimer || !up.consent || !up.queue.length) return;
+    const delay = Math.min(30000, 5000 * Math.pow(2, Math.max(0, up.retryCount - 1)));
+    up.retryTimer = setTimeout(function () {
+      up.retryTimer = null;
+      if (app.aiUpload.consent && app.aiUpload.queue.length) flushAiUploadQueue();
+    }, delay);
+  }
+
+  function failAiUpload(retryable, code, message) {
+    const up = app.aiUpload;
+    up.lastError = message || '回传失败。';
+    up.lastErrorCode = code || 'unknown';
+    if (!retryable) {
+      if (['not_configured', 'github_auth', 'github_forbidden', 'github_not_found'].indexOf(code) !== -1) {
+        up.queue = [];
+      } else {
+        up.queue.shift();
+      }
+      saveAiUploadQueue();
+      up.retryCount = 0;
+      return;
+    }
+    up.retryCount = (up.retryCount || 0) + 1;
+    if (up.retryCount <= 3) scheduleAiUploadRetry();
+  }
+
+  function enqueueAiUpload(L, winnerSeat) {
+    const up = app.aiUpload;
+    if (!up.consent || !aiUploadAvailable()) return;
+    if (!L || !Array.isArray(L.history) || !L.history.length) return;
+    if (!Array.isArray(L.aiHistory) || L.aiHistory.length !== L.history.length) return;
+    up.queue.push(buildAiUploadRecord(L, winnerSeat));
+    while (up.queue.length > AI_UPLOAD_MAX_QUEUE) up.queue.shift();
+    up.retryCount = 0;
+    saveAiUploadQueue();
+    flushAiUploadQueue();
+  }
+
+  async function flushAiUploadQueue() {
+    const up = app.aiUpload;
+    if (up.uploading || !up.consent || !up.queue.length) return;
+    const endpoint = aiUploadEndpoint();
+    if (!endpoint) return;
+    if (up.retryTimer) { clearTimeout(up.retryTimer); up.retryTimer = null; }
+
+    up.uploading = true;
+    up.lastError = '';
+    up.lastErrorCode = '';
+    up.lastAttemptAt = Date.now();
+    updateAiUploadStatusDom();
+
+    let timer = null;
+    let controller = null;
+    let succeeded = false;
+    try {
+      if (typeof AbortController !== 'undefined') controller = new AbortController();
+      if (controller) timer = setTimeout(function () { try { controller.abort(); } catch (_) {} }, 15000);
+      const item = up.queue[0];
+      let response = null;
+      let data = null;
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify(item),
+          signal: controller ? controller.signal : undefined
+        });
+        try { data = await response.json(); } catch (_) {}
+      } catch (_) {
+        if (up.consent && up.queue[0] === item) {
+          failAiUpload(true, 'network_error', '连接不上回传服务（可能离线，或回传服务尚未启动）。');
+        }
+      }
+      if (response && up.consent && up.queue[0] === item) {
+        if (response.ok && data && data.ok) {
+          up.queue.shift();
+          saveAiUploadQueue();
+          up.meta.okCount = (up.meta.okCount || 0) + 1;
+          up.meta.lastOkAt = Date.now();
+          if (data.url && /^https?:\/\//i.test(String(data.url))) up.meta.lastIssueUrl = String(data.url);
+          saveAiUploadMeta();
+          up.lastError = '';
+          up.lastErrorCode = '';
+          up.retryCount = 0;
+          succeeded = true;
+        } else if (response.ok) {
+          failAiUpload(false, 'bad_response', '回传服务返回了无法识别的内容。');
+        } else {
+          const code = data && typeof data.code === 'string' ? data.code : 'http_' + response.status;
+          const message = data && typeof data.message === 'string' && data.message
+            ? data.message.slice(0, 200)
+            : '回传服务返回错误（HTTP ' + response.status + '）。';
+          const retryable = data && typeof data.retryable === 'boolean'
+            ? data.retryable
+            : (response.status === 429 || response.status >= 500);
+          failAiUpload(retryable, code, message);
+        }
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+      up.uploading = false;
+      updateAiUploadStatusDom();
+    }
+    if (succeeded && up.consent && up.queue.length) flushAiUploadQueue();
   }
 
   function roomUiKey(room) {
@@ -459,20 +805,38 @@
 
   function staticHomePanelsHtml() {
     const rounds = app.aiProfile.rounds || 0;
+    const cloudEnabled = aiUploadAvailable();
     return '<div class="home-grid">' +
       '<article class="panel app-panel">' +
         '<div class="panel-head"><div><div class="panel-kicker">SOLO · ADAPTIVE AI</div><h2>会学习的人机对战</h2></div><span class="pill">静态可用</span></div>' +
         '<p class="app-panel-desc">四档难度，从“初出茅庐”到“一代宗师”。AI 会记住你的公开出招习惯，下一次再用同一本读招笔记对付你。</p>' +
-        '<ul class="app-points"><li>AI 先锁定自己的招，不会偷看本回合选择</li><li>本机已观察 ' + rounds + ' 回合，读招档案可随时清空</li><li>纯本地运行，不需要联网或登录</li></ul>' +
+        '<ul class="app-points"><li>AI 先锁定自己的招，不会偷看本回合选择</li><li>本机已观察 ' + rounds + ' 回合，读招档案可随时清空</li><li>' + (cloudEnabled ? '离线可玩；读招档案每局结束自动回传 GitHub，可在设置里关闭' : '离线可玩，不需要联网或登录') + '</li></ul>' +
         '<button class="btn btn-teal btn-lg btn-block" type="button" data-action="open-ai-setup">打开人机对战</button>' +
       '</article>' +
       '<article class="panel app-panel">' +
         '<div class="panel-head"><div><div class="panel-kicker">STATIC HOSTING</div><h2>实时联机需要 Node 服务器</h2></div><span class="pill">不含后端</span></div>' +
         '<p class="app-panel-desc">GitHub Pages 只能托管静态文件，不能运行 <code>server.js</code> 或 WebSocket。公开大厅、房间码、快速匹配在这里不会工作；需要实时联机时，请把完整项目部署到 Render 或云主机。</p>' +
-        '<ul class="app-points"><li>这个页面可以直接玩人机对战、同屏双人与规则图鉴</li><li>读招档案只保存在当前浏览器</li><li>同屏双人仍是同一台设备轮流暗选，不需要联网</li></ul>' +
+        '<ul class="app-points"><li>这个页面可以直接玩人机对战、同屏双人与规则图鉴</li><li>' + (cloudEnabled ? '读招档案本机保存，并自动回传 GitHub' : '读招档案只保存在当前浏览器') + '</li><li>同屏双人仍是同一台设备轮流暗选，不需要联网</li></ul>' +
         '<button class="btn btn-primary btn-lg btn-block" type="button" data-action="open-local-setup">开始同屏双人</button>' +
       '</article>' +
     '</div>';
+  }
+
+  function homeAnnouncementHtml() {
+    const latest = latestAnnouncement();
+    if (!latest) return '';
+    const unread = hasUnreadAnnouncement();
+    return '<section class="home-notice' + (unread ? ' is-unread' : '') + '" id="homeNotice" aria-label="更新公告">' +
+      '<button class="home-notice-btn" type="button" data-action="open-announcements" aria-label="查看更新公告：v' + escapeHtml(latest.version) + ' ' + escapeHtml(latest.title) + '">' +
+        '<span class="home-notice-seal" aria-hidden="true">告</span>' +
+        '<span class="home-notice-copy">' +
+          '<span class="home-notice-kicker"><span>更新公告</span><b class="home-notice-version">v' + escapeHtml(latest.version) + '</b><em class="home-notice-flag"' + (unread ? '' : ' hidden') + '>新内容</em></span>' +
+          '<strong class="home-notice-title">' + escapeHtml(latest.title) + '</strong>' +
+          '<span class="home-notice-desc">' + escapeHtml(latest.summary) + '</span>' +
+        '</span>' +
+        '<span class="home-notice-more" aria-hidden="true"><span class="home-notice-more-text">查看详情</span><i>→</i></span>' +
+      '</button>' +
+    '</section>';
   }
 
   function renderHome() {
@@ -574,6 +938,7 @@
             '</div>' +
           '</div>' +
         '</div>' +
+        homeAnnouncementHtml() +
         homePanels +
         homeStrip +
         homeFoot +
@@ -637,6 +1002,7 @@
     const resetButton = (rounds > 0 || (profile.games || 0) > 0)
       ? '<button class="text-btn ai-reset-btn" type="button" data-action="ask-reset-ai-profile">清空读招档案</button>'
       : '';
+    const growthSmall = aiUploadAvailable() ? '本机保留，可自动回传 GitHub' : '笔记只存本机，随时可清空';
 
     screenEl.innerHTML =
       '<section class="setup-page ai-setup-page">' +
@@ -653,8 +1019,8 @@
           '</div>' +
           '<div class="ai-feature-row">' +
             '<span><b>不作弊</b><small>先锁定自己的招，再等你选</small></span>' +
-            '<span><b>离线可用</b><small>不联网、不登录，打开就能打</small></span>' +
-            '<span><b>本地成长</b><small>笔记只存本机，随时可清空</small></span>' +
+            '<span><b>离线可用</b><small>断网也能打，不需要登录</small></span>' +
+            '<span><b>本地成长</b><small>' + growthSmall + '</small></span>' +
           '</div>' +
           '<div class="ai-section-label"><span>选择难度</span><em>选好后也可以在对局里换</em></div>' +
           '<div class="ai-difficulty-grid" role="radiogroup" aria-label="AI 难度">' + cards + '</div>' +
@@ -667,12 +1033,13 @@
             '<div class="ai-memory-meter" role="progressbar" aria-label="读招成长进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(insight.progress * 100) + '"><i style="width:' + Math.round(insight.progress * 100) + '%"></i></div>' +
             '<div class="ai-profile-foot"><span>' + escapeHtml(nextText) + ' · ' + escapeHtml(scoreLine) + '</span>' + resetButton + '</div>' +
           '</section>' +
+          aiUploadPanelHtml() +
           '<label class="ai-name-field" for="aiPlayerName"><span>你的称号</span><input id="aiPlayerName" type="text" maxlength="12" autocomplete="nickname" value="' + escapeHtml(app.name) + '"></label>' +
           '<div class="setup-buttons">' +
             '<button class="btn btn-primary btn-xl" type="button" data-action="start-ai">开始对战 <span aria-hidden="true">→</span></button>' +
             '<button class="btn btn-outline btn-lg" type="button" data-action="back-home">返回首页</button>' +
           '</div>' +
-          '<p class="ai-privacy-note">仅保存在这台设备的浏览器里，不会上传服务器。AI 本回合的出招在你确认前已经锁定，读取不到你的选择。</p>' +
+          '<p class="ai-privacy-note" id="aiPrivacyNote">' + escapeHtml(aiPrivacyTextHtml()) + '</p>' +
         '</div>' +
       '</section>';
   }
@@ -908,6 +1275,7 @@
       L.winnerSeat = null;
     }
     persistAiProfile();
+    if (winnerSeat !== null) enqueueAiUpload(L, winnerSeat);
     resetLocalUi();
     render();
   }
@@ -1368,6 +1736,7 @@
         '</div>' +
         '<p class="score-line">读招档案：已观察 ' + (profile.rounds || 0) + ' 回合 · 交手 ' + (profile.games || 0) + ' 局（你 ' + (profile.playerWins || 0) + ' 胜 · AI ' + (profile.aiWins || 0) + ' 胜）。</p>' +
         '<p class="score-line ai-ended-note">这局它又记下你 ' + observed + ' 回合的出招，读招笔记已更新；同一难度再来一局，它会带着新记忆上场。</p>' +
+        aiUploadPanelHtml() +
       '</div>';
     }
     return '<div class="ended-box">' +
@@ -1607,10 +1976,11 @@
   }
 
   function resetAiModalHtml() {
+    const cloudNote = app.aiUpload.meta.okCount > 0 ? ' 已回传到 GitHub 的记录不会随之删除。' : '';
     return '<div class="modal-backdrop" id="modalBackdrop">' +
       '<section class="rules-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="resetAiTitle">' +
         '<div class="rules-head"><h2 class="rules-title" id="resetAiTitle">清空读招档案？</h2><button class="rules-close" type="button" data-action="close-modal" aria-label="取消清空">×</button></div>' +
-        '<div class="leave-body"><p>AI 会忘记已经记住的 ' + (app.aiProfile.rounds || 0) + ' 回合出招习惯，重新从「初次见面」开始。此操作只影响这台设备，清空后无法恢复。</p><div class="leave-actions">' +
+        '<div class="leave-body"><p>AI 会忘记已经记住的 ' + (app.aiProfile.rounds || 0) + ' 回合出招习惯，重新从「初次见面」开始。此操作只会清空这台设备上的本机档案，清空后无法恢复。' + cloudNote + '</p><div class="leave-actions">' +
           '<button class="btn btn-outline" type="button" data-action="close-modal">保留档案</button>' +
           '<button class="btn btn-primary" type="button" data-action="do-reset-ai-profile">确认清空</button>' +
         '</div></div>' +
@@ -1618,9 +1988,52 @@
     '</div>';
   }
 
+  function announcementCardHtml(release, index) {
+    const isLatest = index === 0;
+    return '<article class="announcement-card' + (isLatest ? ' is-latest' : '') + '" data-announcement-id="' + escapeHtml(release.id) + '">' +
+      '<div class="announcement-version-row"><span class="announcement-version">v' + escapeHtml(release.version) + '</span>' + (isLatest ? '<span class="announcement-latest">最新版本</span>' : '') + '</div>' +
+      '<h3>' + escapeHtml(release.title) + '</h3>' +
+      (release.summary ? '<p class="announcement-summary">' + escapeHtml(release.summary) + '</p>' : '') +
+      '<ul class="announcement-items">' + release.items.map(function (item) {
+        return '<li><strong>' + escapeHtml(item.title) + '</strong><span>' + escapeHtml(item.detail) + '</span></li>';
+      }).join('') + '</ul>' +
+    '</article>';
+  }
+
+  function announcementsModalHtml() {
+    const releases = announcementReleases();
+    if (!releases.length) return '';
+    return '<div class="modal-backdrop" id="modalBackdrop">' +
+      '<section class="rules-modal announcement-modal" role="dialog" aria-modal="true" aria-labelledby="announcementTitle">' +
+        '<div class="rules-head announcement-head">' +
+          '<div class="announcement-head-copy"><div class="panel-kicker">UPDATE LOG</div><h2 class="rules-title" id="announcementTitle">更新公告</h2></div>' +
+          '<button class="rules-close" type="button" data-action="close-modal" aria-label="关闭更新公告">×</button>' +
+        '</div>' +
+        '<div class="rules-body announcement-body">' +
+          '<p class="rules-lead">这里收录打堡的版本更新。最新公告置顶展示，往期内容也会按版本保留。</p>' +
+          '<div class="announcement-list">' + releases.map(announcementCardHtml).join('') + '</div>' +
+        '</div>' +
+        '<div class="announcement-foot"><span>已读状态仅保存在当前浏览器，不会上传</span><button class="btn btn-primary" type="button" data-action="close-modal">我知道了</button></div>' +
+      '</section>' +
+    '</div>';
+  }
+
+  function openAnnouncementsModal() {
+    if (!latestAnnouncement()) return;
+    app.modal = { type: 'announcements' };
+    markAnnouncementsSeen();
+    renderModal();
+    syncAnnouncementUI();
+    const close = modalRoot && modalRoot.querySelector('.rules-close');
+    if (close) close.focus();
+  }
+
   function renderModal() {
     if (!modalRoot) return;
-    if (app.modal && app.modal.type === 'rules') {
+    if (app.modal && app.modal.type === 'announcements') {
+      modalRoot.innerHTML = announcementsModalHtml();
+      document.body.classList.add('modal-open');
+    } else if (app.modal && app.modal.type === 'rules') {
       modalRoot.innerHTML = rulesModalHtml();
       document.body.classList.add('modal-open');
     } else if (app.modal && app.modal.type === 'confirm-leave') {
@@ -1820,6 +2233,9 @@
         app.modal = { type: 'rules', tab: el.dataset.tab || 'basics' };
         renderModal();
         return;
+      case 'open-announcements':
+        openAnnouncementsModal();
+        return;
       case 'rules-tab':
         if (app.modal) { app.modal.tab = el.dataset.tab || 'basics'; renderModal(); }
         return;
@@ -1904,6 +2320,34 @@
         storeSet('dabao.ai.difficulty', app.aiDifficulty);
         render();
         return;
+      case 'toggle-ai-upload': {
+        const up = app.aiUpload;
+        up.consent = !up.consent;
+        storeSet(AI_UPLOAD_CONSENT_KEY, up.consent ? '1' : '0');
+        if (!up.consent) {
+          up.queue = [];
+          saveAiUploadQueue();
+          if (up.retryTimer) { clearTimeout(up.retryTimer); up.retryTimer = null; }
+          up.lastError = '';
+          up.lastErrorCode = '';
+          up.retryCount = 0;
+          toast('自动回传已关闭，读招档案只保存在本机。', 'success');
+        } else {
+          up.retryCount = 0;
+          toast('自动回传已开启，下一局打完开始回传。', 'success');
+          if (up.queue.length) flushAiUploadQueue();
+        }
+        updateAiUploadStatusDom();
+        return;
+      }
+      case 'retry-ai-upload':
+        if (app.aiUpload.consent) {
+          app.aiUpload.retryCount = 0;
+          app.aiUpload.lastError = '';
+          app.aiUpload.lastErrorCode = '';
+          flushAiUploadQueue();
+        }
+        return;
       case 'start-ai':
         captureAiName();
         startAiGame();
@@ -1945,6 +2389,12 @@
         renderModal();
         app.aiProfile = AI.freshProfile();
         storeSet('dabao.ai.profile.v1', '');
+        app.aiUpload.queue = [];
+        saveAiUploadQueue();
+        app.aiUpload.lastError = '';
+        app.aiUpload.lastErrorCode = '';
+        app.aiUpload.retryCount = 0;
+        if (app.aiUpload.retryTimer) { clearTimeout(app.aiUpload.retryTimer); app.aiUpload.retryTimer = null; }
         if (app.screen === 'ai-setup') render();
         toast('AI 读招档案已清空。', 'success');
         return;
@@ -2118,6 +2568,7 @@
       try { window.scrollTo(0, 0); } catch (_) {}
     }
     updateNetUI();
+    syncAnnouncementUI();
   }
 
   function markStaticHost() {
@@ -2127,6 +2578,7 @@
     app.connecting = false;
     app.connected = false;
     updateNetUI();
+    updateAiUploadStatusDom();
     if (first && app.screen === 'home') render();
     else updateLanStrip();
   }
@@ -2141,6 +2593,7 @@
         app.infoLoaded = true;
         app.staticHost = false;
         updateLanStrip();
+        updateAiUploadStatusDom();
         return true;
       })
       .catch(function () {
@@ -2166,8 +2619,19 @@
     if (isGithubPagesHost()) app.staticHost = true;
     render();
     if (!isAppShell() && !app.staticHost) {
-      fetchInfo().then(function (ok) { if (ok) Net.connect(); });
+      fetchInfo().then(function (ok) {
+        if (ok) Net.connect();
+        if (app.aiUpload.consent && app.aiUpload.queue.length) flushAiUploadQueue();
+      });
+    } else if (app.aiUpload.consent && app.aiUpload.queue.length) {
+      flushAiUploadQueue();
     }
+    window.addEventListener('online', function () {
+      if (app.aiUpload.consent && app.aiUpload.queue.length) {
+        app.aiUpload.retryCount = 0;
+        flushAiUploadQueue();
+      }
+    });
     setInterval(tickTimers, 200);
   }
 

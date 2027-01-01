@@ -1,8 +1,8 @@
 {
   "name": "dabao-site",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
-  "description": "打堡 · 网站上传包 v0.3.1：人机三倍强化，支持人机对战、本地同屏和 Node 联机。",
+  "description": "打堡 · 网站上传包 v0.3.2：新增更新公告，支持会学习的人机对战、本地同屏和 Node 联机。",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

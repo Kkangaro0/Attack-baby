@@ -12,12 +12,16 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const Rules = require('./shared/rules.js');
 const { WebSocketHub } = require('./server/ws.js');
+const { createGithubRecordsService, RecordError } = require('./server/github-records.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const SHARED_DIR = path.join(ROOT, 'shared');
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_RE = /^[A-Z2-9]{4}$/;
+const AI_RECORD_MAX_BODY = 256 * 1024;
+const AI_RECORD_WINDOW_MS = 10 * 60 * 1000;
+const AI_RECORD_HOUR_MS = 60 * 60 * 1000;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -50,6 +54,11 @@ function toNonNegInt(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+function toPositiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
 }
 
 function cleanName(input) {
@@ -104,14 +113,35 @@ function createGameServer(options) {
     helloTimeoutMs: options.helloTimeoutMs !== undefined ? toNonNegInt(options.helloTimeoutMs, 10000) : 10000,
     silent: !!options.silent
   };
+  const githubRecords = createGithubRecordsService(options.githubRecords || {
+    token: process.env.GITHUB_RECORDS_TOKEN,
+    repo: process.env.GITHUB_RECORDS_REPO,
+    label: process.env.GITHUB_RECORDS_LABEL,
+    apiBase: process.env.GITHUB_RECORDS_API
+  });
+  const aiRecordRate = options.aiRecordRate || {};
+  const aiRecordMaxPerIp = toPositiveInt(
+    aiRecordRate.maxPerIp !== undefined ? aiRecordRate.maxPerIp : process.env.AI_RECORD_MAX_PER_IP,
+    10
+  );
+  const aiRecordMaxPerHour = toPositiveInt(
+    aiRecordRate.maxPerHour !== undefined ? aiRecordRate.maxPerHour : process.env.AI_RECORD_MAX_PER_HOUR,
+    300
+  );
 
   const rooms = new Map();
   const sessions = new Map();
   const sessionsById = new Map();
   const connStates = new Map();
+  const aiRecordIpHits = new Map();
+  let aiRecordGlobalHits = [];
   let actualPort = config.port;
   let tickTimer = null;
   let closing = false;
+
+  if (!config.silent && githubRecords.configProblem && options.githubRecords) {
+    console.warn('  AI 读招回传未启用：' + githubRecords.configProblem);
+  }
 
   const httpServer = http.createServer(handleHttp);
   const wss = new WebSocketHub({ path: '/ws', maxPayload: 32768, heartbeatMs: 25000 });
@@ -640,18 +670,181 @@ function createGameServer(options) {
 
   wss.on('connection', onConnection);
 
-  function handleHttp(req, res) {
-    setSecurityHeaders(res);
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', 'Allow': 'GET, HEAD' });
-      res.end('Method Not Allowed');
+  /* ------------------------------------------------------------------ *
+   * AI 读招档案回传：POST /api/ai-records
+   * 浏览器 → 本服务（校验 + 限流）→ GitHub Issues API（Token 只在服务端）
+   * ------------------------------------------------------------------ */
+
+  function aiRecordClientIp(req) {
+    const forwarded = req.headers && req.headers['x-forwarded-for'];
+    const first = Array.isArray(forwarded) ? forwarded[0] : String(forwarded || '').split(',')[0];
+    const ip = first.trim();
+    if (ip) return ip.slice(0, 100);
+    return (req.socket && req.socket.remoteAddress) || 'unknown';
+  }
+
+  function sendAiRecordJSON(res, status, payload, extraHeaders) {
+    const body = Buffer.from(JSON.stringify(payload));
+    const headers = Object.assign({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': body.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Access-Control-Allow-Origin': '*'
+    }, extraHeaders || {});
+    res.writeHead(status, headers);
+    res.end(body);
+  }
+
+  function readAiRecordBody(req) {
+    return new Promise(function (resolve, reject) {
+      const chunks = [];
+      let size = 0;
+      let settled = false;
+      function fail(status, code, message) {
+        if (settled) return;
+        settled = true;
+        reject(new RecordError(status, code, message, false));
+      }
+      req.on('data', function (chunk) {
+        if (settled) return;
+        size += chunk.length;
+        if (size > AI_RECORD_MAX_BODY) {
+          fail(413, 'too_large', '对局记录过大，无法回传。');
+          try { req.resume(); } catch (_) {}
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', function () {
+        if (settled) return;
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      });
+      req.on('error', function () { fail(400, 'bad_request', '读取请求时出错。'); });
+      req.on('aborted', function () { fail(400, 'bad_request', '请求被中断。'); });
+    });
+  }
+
+  async function handleAiRecordsRequest(req, res) {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '86400',
+        'Content-Length': '0'
+      });
+      res.end();
       return;
     }
+    if (req.method !== 'POST') {
+      sendAiRecordJSON(res, 405, {
+        ok: false, code: 'method_not_allowed', message: '这个接口只接受 POST。', retryable: false
+      }, { 'Allow': 'POST, OPTIONS' });
+      return;
+    }
+    if (!githubRecords.enabled) {
+      sendAiRecordJSON(res, 503, {
+        ok: false, code: 'not_configured', message: '服务端尚未配置 GitHub 回传。', retryable: false
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const ip = aiRecordClientIp(req);
+    const recent = (aiRecordIpHits.get(ip) || []).filter(function (ts) { return now - ts < AI_RECORD_WINDOW_MS; });
+    if (recent.length >= aiRecordMaxPerIp) {
+      const retryAfter = Math.max(1, Math.ceil((recent[0] + AI_RECORD_WINDOW_MS - now) / 1000));
+      sendAiRecordJSON(res, 429, {
+        ok: false, code: 'rate_limited', message: '回传太频繁了，请稍后再试。', retryable: true
+      }, { 'Retry-After': String(retryAfter) });
+      return;
+    }
+    recent.push(now);
+    aiRecordIpHits.set(ip, recent);
+    if (aiRecordIpHits.size > 2000) {
+      for (const entry of aiRecordIpHits) {
+        if (!entry[1].some(function (ts) { return now - ts < AI_RECORD_WINDOW_MS; })) aiRecordIpHits.delete(entry[0]);
+      }
+    }
+
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.indexOf('application/json') !== 0) {
+      sendAiRecordJSON(res, 415, {
+        ok: false, code: 'bad_content_type', message: '回传内容必须是 JSON。', retryable: false
+      });
+      return;
+    }
+
+    let parsed;
+    try {
+      const buf = await readAiRecordBody(req);
+      if (!buf.length) throw new RecordError(400, 'bad_json', '回传内容为空。', false);
+      try { parsed = JSON.parse(buf.toString('utf8')); } catch (_) {
+        throw new RecordError(400, 'bad_json', '回传内容不是有效的 JSON。', false);
+      }
+    } catch (err) {
+      if (err instanceof RecordError) {
+        sendAiRecordJSON(res, err.status, { ok: false, code: err.code, message: err.message, retryable: false });
+      } else {
+        sendAiRecordJSON(res, 400, { ok: false, code: 'bad_request', message: '无法读取回传内容。', retryable: false });
+      }
+      return;
+    }
+
+    aiRecordGlobalHits = aiRecordGlobalHits.filter(function (ts) { return now - ts < AI_RECORD_HOUR_MS; });
+    if (aiRecordGlobalHits.length >= aiRecordMaxPerHour) {
+      const retryAfter = Math.max(1, Math.ceil((aiRecordGlobalHits[0] + AI_RECORD_HOUR_MS - now) / 1000));
+      sendAiRecordJSON(res, 429, {
+        ok: false, code: 'server_busy', message: '回传服务本小时额度已满，请稍后再试。', retryable: true
+      }, { 'Retry-After': String(retryAfter) });
+      return;
+    }
+    aiRecordGlobalHits.push(now);
+
+    try {
+      const result = await githubRecords.submit(parsed);
+      sendAiRecordJSON(res, 201, { ok: true, number: result.number, url: result.url });
+    } catch (err) {
+      if (err instanceof RecordError) {
+        if (!config.silent && err.status >= 500) console.warn('AI 对局回传失败：' + err.code + '（' + err.status + '）');
+        sendAiRecordJSON(res, err.status, {
+          ok: false, code: err.code, message: err.message, retryable: err.retryable
+        });
+      } else {
+        if (!config.silent) console.error('AI 对局回传异常：', err);
+        sendAiRecordJSON(res, 500, {
+          ok: false, code: 'internal_error', message: '回传服务内部错误。', retryable: true
+        });
+      }
+    }
+  }
+
+  function handleHttp(req, res) {
+    setSecurityHeaders(res);
     let url;
     try { url = new URL(req.url, 'http://localhost'); } catch (_) {
       res.writeHead(400); res.end('Bad Request'); return;
     }
     const pathname = url.pathname;
+
+    if (pathname === '/api/ai-records') {
+      handleAiRecordsRequest(req, res).catch(function (err) {
+        if (!config.silent) console.error('AI 对局回传请求异常：', err);
+        if (!res.headersSent) {
+          sendAiRecordJSON(res, 500, { ok: false, code: 'internal_error', message: '回传服务内部错误。', retryable: true });
+        } else {
+          try { res.end(); } catch (_) {}
+        }
+      });
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', 'Allow': 'GET, HEAD' });
+      res.end('Method Not Allowed');
+      return;
+    }
 
     if (pathname === '/healthz') {
       let online = 0;
@@ -665,7 +858,8 @@ function createGameServer(options) {
         lanUrls: lanUrls(),
         turnMs: config.turnMs,
         revealMs: config.revealMs,
-        graceMs: config.graceMs
+        graceMs: config.graceMs,
+        aiRecordUpload: githubRecords.enabled
       });
       return;
     }
@@ -731,6 +925,7 @@ function createGameServer(options) {
           console.log('  ─────────────────────────────────────────');
           console.log('  本机游玩    http://localhost:' + actualPort + '/');
           for (const u of lanUrls()) console.log('  同一 Wi-Fi  ' + u);
+          if (githubRecords.enabled) console.log('  AI 对局回传  GitHub Issues · ' + githubRecords.repo);
           console.log('  按 Ctrl+C 停止服务器');
           console.log('');
         }
@@ -774,6 +969,7 @@ function createGameServer(options) {
     wss: wss,
     rooms: rooms,
     sessions: sessions,
+    githubRecords: githubRecords,
     listen: listen,
     close: close,
     tick: tick
