@@ -3,11 +3,12 @@
   'use strict';
 
   const R = window.DabaoRules;
+  const AI = window.DabaoAI;
   const screenEl = document.getElementById('screen');
   const modalRoot = document.getElementById('modalRoot');
   const toastRoot = document.getElementById('toastRoot');
 
-  if (!R) {
+  if (!R || !AI) {
     screenEl.innerHTML = '<div class="boot-screen"><span class="boot-seal">堡</span><p>规则引擎加载失败，请刷新页面重试。</p></div>';
     return;
   }
@@ -39,6 +40,21 @@
 
   function storeSet(key, value) {
     try { localStorage.setItem(key, value); } catch (_) {}
+  }
+
+  function validAiDifficulty(id) {
+    for (const d of AI.DIFFICULTIES) if (d.id === id) return id;
+    return 'adept';
+  }
+
+  function loadAiProfile() {
+    const raw = stringStore('dabao.ai.profile.v1', '');
+    if (!raw) return AI.freshProfile();
+    return AI.normalizeProfile(raw);
+  }
+
+  function persistAiProfile() {
+    storeSet('dabao.ai.profile.v1', JSON.stringify(app.aiProfile));
   }
 
   function firstChar(name) {
@@ -131,6 +147,9 @@
     infoLoaded: false,
     room: null,
     local: null,
+    ai: null,
+    aiProfile: loadAiProfile(),
+    aiDifficulty: validAiDifficulty(stringStore('dabao.ai.difficulty', 'adept')),
     localNames: {
       a: cleanPlayerName(stringStore('dabao.local.a', '') || '青岚'),
       b: cleanPlayerName(stringStore('dabao.local.b', '') || '赤焰')
@@ -417,16 +436,18 @@
       ? '让朋友连同一个 Wi-Fi，在浏览器打开下面的地址，再输入房间码或从大厅应战。'
       : '把本页链接或房间码发给朋友，对方用浏览器打开就能加入对战。';
     const heroActions = appShell
-      ? '<button class="btn btn-primary btn-xl" type="button" data-action="open-local-setup">同屏双人 <span aria-hidden="true">→</span></button>' +
-        '<a class="btn btn-teal btn-xl" href="dabao://online">联网对战</a>'
-      : '<button class="btn btn-primary btn-xl" type="button" data-action="quick-match">快速匹配 <span aria-hidden="true">→</span></button>' +
+      ? '<button class="btn btn-teal btn-xl" type="button" data-action="open-ai-setup">人机对战 <span aria-hidden="true">→</span></button>' +
+        '<button class="btn btn-primary btn-xl" type="button" data-action="open-local-setup">同屏双人</button>' +
+        '<a class="btn btn-outline btn-xl" href="dabao://online">联网对战</a>'
+      : '<button class="btn btn-teal btn-xl" type="button" data-action="open-ai-setup">人机对战 <span aria-hidden="true">→</span></button>' +
+        '<button class="btn btn-primary btn-xl" type="button" data-action="quick-match">快速匹配</button>' +
         '<button class="btn btn-outline btn-xl" type="button" data-action="open-local-setup">同屏双人</button>';
     const heroDesc = appShell
-      ? '安卓离线版已内置全部玩法：同屏双人无需联网；联网对战时填写已部署的打堡服务器地址，即可进入大厅与别人对战。'
-      : '宝可梦式战斗舞台，换成一场斗智斗勇的兵器克制对决。<br>攒物资、兑兵器、破木盾、捉瞬间——输赢只在一招之间。';
+      ? '安卓离线版已内置全部玩法：人机对战与同屏双人无需联网；联网对战时填写已部署的打堡服务器地址，即可进入大厅与别人对战。'
+      : '宝可梦式战斗舞台，换成一场斗智斗勇的兵器克制对决。<br>攒物资、兑兵器、破木盾、捉瞬间；也能和会读招、越打越懂你的 AI 过招。';
     const heroTags = appShell
-      ? '<span>安卓离线版</span><span>卡通汉堡角色</span><span>同屏双人</span><span>联网对战</span>'
-      : '<span>电脑与手机浏览器</span><span>卡通汉堡角色</span><span>触屏出招</span><span>房间码与公开大厅</span><span>本地同屏双人</span>';
+      ? '<span>安卓离线版</span><span>卡通汉堡角色</span><span>人机对战</span><span>同屏双人</span><span>联网对战</span>'
+      : '<span>电脑与手机浏览器</span><span>人机对战 · 四档难度</span><span>会学习的 AI</span><span>触屏出招</span><span>本地同屏双人</span><span>房间码与公开大厅</span>';
     const homePanels = appShell
       ? '<div class="home-grid home-grid--app">' +
           '<article class="panel app-panel">' +
@@ -457,7 +478,7 @@
             '</div>' +
             '<div class="divider"><span>或输入 4 位房间码</span></div>' +
             '<div class="join-row"><input class="code-input" id="joinCodeInput" type="text" maxlength="4" placeholder="如 A7K9" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="房间码"><button class="btn btn-teal" type="button" data-action="join-code">加入房间</button></div>' +
-            '<div class="play-foot"><button class="text-btn" type="button" data-action="open-local-setup">同屏双人（一台设备轮流暗选）</button><span class="status-note" id="playStatusNote"></span></div>' +
+            '<div class="play-foot"><button class="text-btn" type="button" data-action="open-local-setup">同屏双人（一台设备轮流暗选）</button><button class="text-btn" type="button" data-action="open-ai-setup">人机对战（会读招的本地 AI）</button><span class="status-note" id="playStatusNote"></span></div>' +
           '</article>' +
         '</div>';
     const homeStrip = appShell
@@ -523,6 +544,74 @@
             '<button class="btn btn-outline btn-lg" type="button" data-action="back-home">返回首页</button>' +
           '</div>' +
           '<div class="setup-rule-link"><button class="text-btn" type="button" data-action="open-rules" data-tab="basics">先看看规则</button></div>' +
+        '</div>' +
+      '</section>';
+  }
+
+  function difficultyStarsHtml(diff) {
+    let stars = '';
+    for (let i = 1; i <= 4; i += 1) stars += i <= diff.stars ? '◆' : '◇';
+    return '<span class="ai-diff-stars" aria-label="难度 ' + diff.stars + ' / 4">' + stars + '</span>';
+  }
+
+  function renderAiSetup() {
+    const profile = app.aiProfile;
+    const rounds = profile.rounds || 0;
+    const style = AI.describeStyle(profile);
+    const insight = AI.insightLevel(profile);
+    const nextText = insight.nextAt === null
+      ? '它已经把你的出招习惯看得分明。'
+      : '再观察 ' + Math.max(1, insight.nextAt - rounds) + ' 回合，进入「' + escapeHtml(insight.nextLabel) + '」。';
+    const cards = AI.DIFFICULTIES.map(function (diff) {
+      const selected = diff.id === app.aiDifficulty;
+      return '<button class="ai-diff-card' + (selected ? ' is-selected' : '') + '" type="button" role="radio" aria-checked="' + selected + '" data-action="select-ai-difficulty" data-difficulty="' + diff.id + '">' +
+        '<span class="ai-diff-top"><span class="ai-diff-index">阶段 0' + diff.tier + '</span>' + difficultyStarsHtml(diff) + '</span>' +
+        '<strong class="ai-diff-name">' + escapeHtml(diff.name) + '</strong>' +
+        '<span class="ai-diff-tagline">' + escapeHtml(diff.tagline) + '</span>' +
+        '<span class="ai-diff-detail">' + escapeHtml(diff.description) + '</span>' +
+      '</button>';
+    }).join('');
+    const scoreLine = (profile.games || 0) > 0
+      ? '已交手 ' + profile.games + ' 局 · 你胜 ' + (profile.playerWins || 0) + ' · AI 胜 ' + (profile.aiWins || 0)
+      : '还没有正式交手记录';
+    const resetButton = (rounds > 0 || (profile.games || 0) > 0)
+      ? '<button class="text-btn ai-reset-btn" type="button" data-action="ask-reset-ai-profile">清空读招档案</button>'
+      : '';
+
+    screenEl.innerHTML =
+      '<section class="setup-page ai-setup-page">' +
+        '<div class="panel setup-card ai-setup-card">' +
+          '<button class="back-link" type="button" data-action="back-home">← 返回首页</button>' +
+          '<div class="ai-setup-head">' +
+            '<div class="ai-setup-copy">' +
+              '<div class="panel-kicker">SOLO · ADAPTIVE AI</div>' +
+              '<h1 class="setup-title">人机对战</h1>' +
+              '<p class="setup-intro">选一位会读招的对手。它只看公开过的历史与当前物资，不会偷看你这回合选什么；每次交手都会更新本机的「读招档案」，越打越懂你。</p>' +
+            '</div>' +
+            '<div class="ai-orb" aria-hidden="true"><span>AI</span><b>读招中</b></div>' +
+          '</div>' +
+          '<div class="ai-feature-row">' +
+            '<span><b>不作弊</b><small>先锁定自己的招，再等你选</small></span>' +
+            '<span><b>离线可用</b><small>不联网、不登录，打开就能打</small></span>' +
+            '<span><b>本地成长</b><small>笔记只存本机，随时可清空</small></span>' +
+          '</div>' +
+          '<div class="ai-section-label"><span>选择难度</span><em>选好后也可以在对局里换</em></div>' +
+          '<div class="ai-difficulty-grid" role="radiogroup" aria-label="AI 难度">' + cards + '</div>' +
+          '<section class="ai-profile-card" aria-label="AI 读招档案">' +
+            '<div class="ai-profile-head">' +
+              '<div><div class="panel-kicker">AI 读招档案</div><strong>' + escapeHtml(style.label) + '</strong></div>' +
+              '<span class="ai-memory-level">' + escapeHtml(insight.label) + ' · ' + rounds + ' 回合</span>' +
+            '</div>' +
+            '<p class="ai-profile-detail">' + escapeHtml(style.detail) + '</p>' +
+            '<div class="ai-memory-meter" role="progressbar" aria-label="读招成长进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(insight.progress * 100) + '"><i style="width:' + Math.round(insight.progress * 100) + '%"></i></div>' +
+            '<div class="ai-profile-foot"><span>' + escapeHtml(nextText) + ' · ' + escapeHtml(scoreLine) + '</span>' + resetButton + '</div>' +
+          '</section>' +
+          '<label class="ai-name-field" for="aiPlayerName"><span>你的称号</span><input id="aiPlayerName" type="text" maxlength="12" autocomplete="nickname" value="' + escapeHtml(app.name) + '"></label>' +
+          '<div class="setup-buttons">' +
+            '<button class="btn btn-primary btn-xl" type="button" data-action="start-ai">开始对战 <span aria-hidden="true">→</span></button>' +
+            '<button class="btn btn-outline btn-lg" type="button" data-action="back-home">返回首页</button>' +
+          '</div>' +
+          '<p class="ai-privacy-note">仅保存在这台设备的浏览器里，不会上传服务器。AI 本回合的出招在你确认前已经锁定，读取不到你的选择。</p>' +
         '</div>' +
       '</section>';
   }
@@ -635,6 +724,128 @@
     render();
   }
 
+  function clearAiTimer() {
+    if (app.ai && app.ai.thinkTimer) {
+      clearTimeout(app.ai.thinkTimer);
+      app.ai.thinkTimer = null;
+    }
+  }
+
+  function aiThinkMs(diff) {
+    return 360 + diff.tier * 130;
+  }
+
+  function prepareAiTurn(L) {
+    if (!L || app.ai !== L || L.phase !== 'choosing' || L.pending[0]) return;
+    const diff = AI.getDifficulty(L.difficulty);
+    let plan;
+    try {
+      plan = AI.chooseAction({
+        aiState: L.states[1],
+        playerState: L.states[0],
+        turn: L.turn,
+        previousKeys: L.history,
+        profile: app.aiProfile,
+        difficulty: diff.id
+      });
+    } catch (_) {
+      // 保底：哪怕估值或读招模型出现异常，也绝不卡住对局或让 AI 看见玩家本回合选择。
+      const legal = R.legalActions(L.states[1]);
+      const action = legal[Math.floor(Math.random() * legal.length)] || { id: 'bao' };
+      plan = {
+        action: action,
+        key: AI.actionKey(action),
+        difficulty: diff.id,
+        predicted: AI.predict(app.aiProfile, {
+          state: L.states[0], turn: L.turn, previousKeys: L.history, difficulty: diff.id
+        })
+      };
+    }
+    L.aiAction = plan.action;
+    L.aiPlan = plan;
+  }
+
+  function startAiGame() {
+    clearAiTimer();
+    const diff = AI.getDifficulty(app.aiDifficulty);
+    app.aiDifficulty = diff.id;
+    storeSet('dabao.ai.difficulty', diff.id);
+    app.ai = {
+      difficulty: diff.id,
+      names: [app.name, diff.name],
+      states: [R.freshState(), R.freshState()],
+      turn: 1,
+      phase: 'choosing',
+      pending: [null, null],
+      aiAction: null,
+      aiPlan: null,
+      history: [],
+      lastRound: null,
+      winnerSeat: null,
+      sessionObserved: 0,
+      thinkTimer: null
+    };
+    app.screen = 'ai-game';
+    app.room = null;
+    app.local = null;
+    app.modal = null;
+    resetLocalUi();
+    renderModal();
+    prepareAiTurn(app.ai);
+    render();
+  }
+
+  function finishAiRound(L) {
+    if (!L || app.ai !== L || app.screen !== 'ai-game' || L.phase !== 'choosing' || !L.pending[0] || !L.aiAction) return;
+    L.thinkTimer = null;
+    const playerAction = L.pending[0];
+    const aiAction = L.aiAction;
+    const beforePlayer = R.cloneState(L.states[0]);
+    const result = R.resolveRound(L.states[0], L.states[1], playerAction, aiAction);
+
+    // AI 的出招在玩家确认前就已锁定；这里才把玩家的选择写进公开历史与读招档案。
+    AI.recordPlayerMove(app.aiProfile, {
+      state: beforePlayer,
+      turn: L.turn,
+      action: playerAction,
+      previousKeys: L.history
+    });
+    const playerKey = AI.actionKey(playerAction);
+    L.history.push(playerKey);
+    L.sessionObserved += 1;
+
+    const top = L.aiPlan && L.aiPlan.predicted && L.aiPlan.predicted.top;
+    const aiRead = top ? {
+      predictedKey: top.key,
+      predictedName: AI.actionLabel(top.key),
+      confidence: top.prob,
+      actualKey: playerKey,
+      actualName: AI.actionLabel(playerKey),
+      hit: AI.actionId(top.key) === AI.actionId(playerKey)
+    } : null;
+
+    L.states = [result.stateA, result.stateB];
+    const winnerSeat = result.winner === 'a' ? 0 : result.winner === 'b' ? 1 : null;
+    L.lastRound = {
+      turn: L.turn, actions: result.actions, winnerSeat: winnerSeat,
+      summary: result.summary, autoSeats: [], aiRead: aiRead
+    };
+    L.pending = [null, null];
+    L.aiAction = null;
+    L.aiPlan = null;
+    if (winnerSeat !== null) {
+      L.phase = 'ended';
+      L.winnerSeat = winnerSeat;
+      AI.recordGame(app.aiProfile, winnerSeat === 0);
+    } else {
+      L.phase = 'revealed';
+      L.winnerSeat = null;
+    }
+    persistAiProfile();
+    resetLocalUi();
+    render();
+  }
+
   /* ------------------------------------------------------------------ *
    * 战斗视图模型
    * ------------------------------------------------------------------ */
@@ -689,12 +900,45 @@
     };
   }
 
+  function buildAiModel() {
+    const L = app.ai;
+    const profile = app.aiProfile;
+    const diff = AI.getDifficulty(L.difficulty);
+    const canChoose = L.phase === 'choosing' && !L.pending[0];
+    return {
+      mode: 'ai', phase: L.phase, turn: L.turn,
+      bottom: {
+        seat: 0, name: L.names[0], bank: L.states[0].bank, ice: L.states[0].ice,
+        submitted: !!L.pending[0], connected: true, wins: profile.playerWins || 0, role: '你', tone: 'teal'
+      },
+      top: {
+        seat: 1, name: L.names[1], bank: L.states[1].bank, ice: L.states[1].ice,
+        submitted: false, connected: true, wins: profile.aiWins || 0, role: 'AI', tone: 'red'
+      },
+      activeSeat: canChoose ? 0 : null,
+      activeState: canChoose ? L.states[0] : null,
+      activeName: canChoose ? '你' : null,
+      canChoose: canChoose,
+      lastRound: L.lastRound, winnerSeat: L.winnerSeat,
+      namesBySeat: [L.names[0], L.names[1]], connected: true,
+      rematch: null,
+      ai: {
+        id: diff.id, name: diff.name, tier: diff.tier,
+        rounds: profile.rounds || 0,
+        style: AI.describeStyle(profile)
+      }
+    };
+  }
+
   function getActiveState() {
     if (app.screen === 'online') {
       return app.room && app.room.status === 'choosing' ? app.room.you.state : null;
     }
     if (app.screen === 'local-game' && app.local && app.local.phase === 'choosing') {
       return app.local.states[app.local.activeSeat];
+    }
+    if (app.screen === 'ai-game' && app.ai && app.ai.phase === 'choosing' && !app.ai.pending[0]) {
+      return app.ai.states[0];
     }
     return null;
   }
@@ -715,6 +959,9 @@
     if (app.screen === 'local-game') {
       return !!(app.local && app.local.phase === 'choosing');
     }
+    if (app.screen === 'ai-game') {
+      return !!(app.ai && app.ai.phase === 'choosing' && !app.ai.pending[0]);
+    }
     return false;
   }
 
@@ -731,7 +978,10 @@
   }
 
   function fighterPlateHtml(side, position, model) {
-    const avatarText = model.mode === 'local' ? (side.seat === 0 ? '青' : '赤') : firstChar(side.name);
+    const avatarText = model.mode === 'local'
+      ? (side.seat === 0 ? '青' : '赤')
+      : model.mode === 'ai' ? (position === 'top' ? 'AI' : firstChar(side.name))
+        : firstChar(side.name);
     const avatarClass = position === 'top' ? 'fighter-avatar--red' : 'fighter-avatar--teal';
     let chip = '';
     if (model.phase === 'choosing') {
@@ -740,6 +990,7 @@
       else {
         let waitingLabel;
         if (model.mode === 'local') waitingLabel = model.activeSeat === side.seat ? '待出招' : '等待中';
+        else if (model.mode === 'ai') waitingLabel = position === 'top' ? '读招中' : '待你出招';
         else waitingLabel = position === 'top' ? '思考中' : '待出招';
         chip = '<span class="lock-chip">' + waitingLabel + '</span>';
       }
@@ -767,6 +1018,7 @@
       let label;
       if (locked) label = '已出招';
       else if (model.mode === 'local') label = model.activeSeat === side.seat ? '待你出招' : '等待中';
+      else if (model.mode === 'ai') label = position === 'bottom' ? '待你出招' : '暗中读招';
       else label = position === 'bottom' ? '待你出招' : '思考中';
       cls = locked ? ' is-locked' : ' is-hidden';
       inner = '<div class="card-back"><span class="card-back-label">' + label + '</span></div>';
@@ -798,9 +1050,13 @@
       if (model.mode === 'online') {
         return '<div class="round-pill"><span>第 ' + model.turn + ' 回合</span><span class="timer-text" id="turnTimerText">--</span><span class="timer-track"><span class="timer-fill" id="turnTimerFill"></span></span><button class="round-exit" type="button" data-action="confirm-leave" aria-label="离开对局" title="离开对局">×</button></div>';
       }
+      if (model.mode === 'ai') {
+        return '<div class="round-pill"><span>第 ' + model.turn + ' 回合</span><span class="mode-mini">人机对战 · ' + escapeHtml(model.ai.name) + '</span><button class="round-exit" type="button" data-action="confirm-leave" aria-label="结束人机对局" title="结束人机对局">×</button></div>';
+      }
       return '<div class="round-pill"><span>第 ' + model.turn + ' 回合</span><span class="mode-mini">本地同屏 · 轮流暗选</span><button class="round-exit" type="button" data-action="confirm-leave" aria-label="结束本地对局" title="结束本地对局">×</button></div>';
     }
-    return '<div class="round-pill"><span>第 ' + model.turn + ' 回合 · ' + (model.phase === 'revealed' ? '揭晓' : '终局') + '</span><button class="round-exit" type="button" data-action="confirm-leave" aria-label="离开对局" title="离开对局">×</button></div>';
+    const aiTag = model.mode === 'ai' ? ' · 人机' : '';
+    return '<div class="round-pill"><span>第 ' + model.turn + ' 回合 · ' + (model.phase === 'revealed' ? '揭晓' : '终局') + aiTag + '</span><button class="round-exit" type="button" data-action="confirm-leave" aria-label="离开对局" title="离开对局">×</button></div>';
   }
 
   function dialogInfo(model) {
@@ -820,6 +1076,23 @@
         if (app.ui.menu === 'specials') return { html: '选一种奇招：弹，或者要。', tone: '' };
         return { html: '<strong>第 ' + model.turn + ' 回合</strong>，你要怎么做？' + (model.top.submitted ? ' <span class="dialog-sub">对手已经出招了。</span>' : ''), tone: '' };
       }
+      if (model.mode === 'ai') {
+        if (model.bottom.submitted) {
+          return { html: '<strong>已出招。</strong><span class="dialog-sub"> AI 正在读你的招，马上揭晓。</span>', tone: '' };
+        }
+        if (app.ui.selectedId) {
+          const def = R.DEFS[app.ui.selectedId];
+          return { html: '已选 <strong>【' + escapeHtml(def.name) + '】</strong>，确认后就不能更改。', tone: '' };
+        }
+        if (app.ui.menu === 'weapons') return { html: '选一件兵器，再看下面的详情。', tone: '' };
+        if (app.ui.menu === 'resources') return { html: '选一种物资动作，攒下下一件兵器的本钱。', tone: '' };
+        if (app.ui.menu === 'specials') return { html: '选一种奇招：弹，或者要。', tone: '' };
+        const style = model.ai.style;
+        const memory = model.ai.rounds > 0
+          ? ' <span class="dialog-sub">AI 已观察你 ' + model.ai.rounds + ' 回合，觉得你偏爱【' + escapeHtml(style.topName) + '】。</span>'
+          : ' <span class="dialog-sub">AI 正在记你的第一回合。</span>';
+        return { html: '<strong>第 ' + model.turn + ' 回合</strong>，你要怎么做？' + memory, tone: '' };
+      }
       const who = '<strong>' + escapeHtml(model.activeName || '') + '</strong><span class="dialog-sub">（' + (model.activeSeat === 0 ? '青方' : '赤方') + '）</span>';
       if (app.ui.selectedId) {
         const def = R.DEFS[app.ui.selectedId];
@@ -836,7 +1109,7 @@
       if (!lr) return { html: '', tone: '' };
       let title = '';
       let tone = '';
-      if (model.mode === 'online') {
+      if (model.mode === 'online' || model.mode === 'ai') {
         if (lr.winnerSeat === null || lr.winnerSeat === undefined) { title = '平分秋色'; tone = 'draw'; }
         else if (lr.winnerSeat === model.bottom.seat) { title = '你赢了！'; tone = 'win'; }
         else { title = '惜败一招'; tone = 'lose'; }
@@ -997,6 +1270,19 @@
         '<p class="score-line">本局比分：你 ' + model.bottom.wins + ' 胜 · 对手 ' + model.top.wins + ' 胜。双方都同意后再来一局。</p>' +
       '</div>';
     }
+    if (model.mode === 'ai') {
+      const profile = app.aiProfile;
+      const observed = app.ai && app.ai.sessionObserved ? app.ai.sessionObserved : 0;
+      return '<div class="ended-box">' +
+        '<div class="ended-actions">' +
+          '<button class="btn btn-primary" type="button" data-action="ai-again">再来一局</button>' +
+          '<button class="btn btn-outline" type="button" data-action="ai-change">换难度</button>' +
+          '<button class="btn btn-outline" type="button" data-action="go-home">返回首页</button>' +
+        '</div>' +
+        '<p class="score-line">读招档案：已观察 ' + (profile.rounds || 0) + ' 回合 · 交手 ' + (profile.games || 0) + ' 局（你 ' + (profile.playerWins || 0) + ' 胜 · AI ' + (profile.aiWins || 0) + ' 胜）。</p>' +
+        '<p class="score-line ai-ended-note">这局它又记下你 ' + observed + ' 回合的出招，读招笔记已更新；同一难度再来一局，它会带着新记忆上场。</p>' +
+      '</div>';
+    }
     return '<div class="ended-box">' +
       '<div class="ended-actions">' +
         '<button class="btn btn-primary" type="button" data-action="local-again">再来一局</button>' +
@@ -1013,6 +1299,21 @@
       if (model.mode === 'local') {
         return report + '<div class="next-box"><div><strong>两招已揭晓</strong><small>看完战报后，把设备交回青方开始下一回合。</small></div><button class="btn btn-primary" type="button" data-action="local-next">下一回合 →</button></div>';
       }
+      if (model.mode === 'ai') {
+        const read = model.lastRound.aiRead;
+        let title = 'AI 正在更新读招笔记';
+        let detail = '读招笔记已更新 · 累计 ' + model.ai.rounds + ' 回合';
+        if (read) {
+          title = read.hit
+            ? 'AI 猜中了你出【' + escapeHtml(read.actualName) + '】'
+            : '它以为你会出【' + escapeHtml(read.predictedName) + '】，猜偏了';
+          detail = (read.hit
+            ? '这一猜的把握 ' + Math.round((read.confidence || 0) * 100) + '%'
+            : '你出了【' + escapeHtml(read.actualName) + '】') +
+            ' · 读招笔记已更新（累计 ' + model.ai.rounds + ' 回合）';
+        }
+        return report + '<div class="next-box ai-next-box"><div><strong>' + title + '</strong><small>' + detail + '</small></div><button class="btn btn-primary" type="button" data-action="ai-next">下一回合 →</button></div>';
+      }
       return report + '<div class="waiting-box"><span class="spinner" aria-hidden="true"></span><div><strong>下一回合即将开始…</strong><small>双方都未落败。看完这回合的战报，准备再出招。</small><div class="waiting-line"><span class="inline-progress"><i id="revealFill"></i></span></div></div></div>';
     }
 
@@ -1023,6 +1324,9 @@
       if (model.bottom.submitted) {
         return waitingBoxHtml('已出招', model.top.submitted ? '双方都已锁定，正在揭晓…' : '落子无悔，等待对手出招…', true);
       }
+    }
+    if (model.mode === 'ai' && model.bottom.submitted) {
+      return waitingBoxHtml('AI 正在读招…', '你的出手已锁定；它亮招后马上揭晓。', true);
     }
     if (!model.canChoose) return waitingBoxHtml('请稍候…', '当前不能出招。', true);
     if (app.ui.selectedId) return confirmHtml(model);
@@ -1061,6 +1365,11 @@
     if (!L) { app.screen = 'home'; render(); return; }
     if (L.phase === 'handoff') { renderLocalHandoff(); return; }
     renderBattleView(buildLocalModel());
+  }
+
+  function renderAiGame() {
+    if (!app.ai) { app.screen = 'ai-setup'; render(); return; }
+    renderBattleView(buildAiModel());
   }
 
   function renderOnline() {
@@ -1196,6 +1505,8 @@
     const online = app.screen === 'online';
     const message = online
       ? '离开后当前房间会立即解散，对手也会回到大厅；本局比分不会保留。'
+      : app.screen === 'ai-game'
+        ? '当前人机对局会立即结束并返回首页。AI 已经记下的读招笔记会保留。'
       : '当前本地对局会立即结束，并返回首页。';
     return '<div class="modal-backdrop" id="modalBackdrop">' +
       '<section class="rules-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="leaveTitle">' +
@@ -1208,6 +1519,18 @@
     '</div>';
   }
 
+  function resetAiModalHtml() {
+    return '<div class="modal-backdrop" id="modalBackdrop">' +
+      '<section class="rules-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="resetAiTitle">' +
+        '<div class="rules-head"><h2 class="rules-title" id="resetAiTitle">清空读招档案？</h2><button class="rules-close" type="button" data-action="close-modal" aria-label="取消清空">×</button></div>' +
+        '<div class="leave-body"><p>AI 会忘记已经记住的 ' + (app.aiProfile.rounds || 0) + ' 回合出招习惯，重新从「初次见面」开始。此操作只影响这台设备，清空后无法恢复。</p><div class="leave-actions">' +
+          '<button class="btn btn-outline" type="button" data-action="close-modal">保留档案</button>' +
+          '<button class="btn btn-primary" type="button" data-action="do-reset-ai-profile">确认清空</button>' +
+        '</div></div>' +
+      '</section>' +
+    '</div>';
+  }
+
   function renderModal() {
     if (!modalRoot) return;
     if (app.modal && app.modal.type === 'rules') {
@@ -1215,6 +1538,9 @@
       document.body.classList.add('modal-open');
     } else if (app.modal && app.modal.type === 'confirm-leave') {
       modalRoot.innerHTML = leaveModalHtml();
+      document.body.classList.add('modal-open');
+    } else if (app.modal && app.modal.type === 'confirm-reset-ai') {
+      modalRoot.innerHTML = resetAiModalHtml();
       document.body.classList.add('modal-open');
     } else {
       modalRoot.innerHTML = '';
@@ -1238,6 +1564,18 @@
 
   function captureNameFromInput() {
     const input = document.getElementById('nicknameInput');
+    if (!input) return;
+    const next = cleanPlayerName(input.value);
+    input.value = next;
+    if (next !== app.name) {
+      app.name = next;
+      storeSet('dabao.name', next);
+      if (app.connected && !app.room) Net.send({ type: 'profile.set', name: next });
+    }
+  }
+
+  function captureAiName() {
+    const input = document.getElementById('aiPlayerName');
     if (!input) return;
     const next = cleanPlayerName(input.value);
     input.value = next;
@@ -1314,6 +1652,18 @@
       } else {
         resolveLocalRound();
       }
+      return;
+    }
+
+    if (app.screen === 'ai-game') {
+      const L = app.ai;
+      if (!L || L.phase !== 'choosing' || L.pending[0]) return;
+      clearAiTimer();
+      L.pending[0] = action;
+      resetLocalUi();
+      const diff = AI.getDifficulty(L.difficulty);
+      L.thinkTimer = setTimeout(function () { finishAiRound(L); }, aiThinkMs(diff));
+      render();
     }
   }
 
@@ -1322,10 +1672,14 @@
       case 'brand-home':
         if (app.screen === 'home') return;
         if (app.screen === 'online') return;
+        clearAiTimer();
+        app.ai = null;
         app.screen = 'home';
         render();
         return;
       case 'back-home':
+        clearAiTimer();
+        app.ai = null;
         app.screen = 'home';
         render();
         return;
@@ -1333,6 +1687,14 @@
         captureNameFromInput();
         app.screen = 'local-setup';
         app.local = null;
+        render();
+        return;
+      case 'open-ai-setup':
+        captureNameFromInput();
+        clearAiTimer();
+        app.ai = null;
+        app.screen = 'ai-setup';
+        resetLocalUi();
         render();
         return;
       case 'quick-match':
@@ -1386,6 +1748,14 @@
         return;
       case 'do-leave':
         closeModal();
+        if (app.screen === 'ai-game') {
+          clearAiTimer();
+          app.ai = null;
+          app.screen = 'home';
+          app.ui = freshUi();
+          render();
+          return;
+        }
         if (app.screen === 'local-game') {
           app.local = null;
           app.screen = 'home';
@@ -1441,7 +1811,59 @@
           startLocalGame(names[0], names[1]);
         }
         return;
+      case 'select-ai-difficulty':
+        captureAiName();
+        app.aiDifficulty = validAiDifficulty(el.dataset.difficulty);
+        storeSet('dabao.ai.difficulty', app.aiDifficulty);
+        render();
+        return;
+      case 'start-ai':
+        captureAiName();
+        startAiGame();
+        return;
+      case 'ai-next':
+        if (app.ai && app.ai.phase === 'revealed') {
+          app.ai.phase = 'choosing';
+          app.ai.turn += 1;
+          app.ai.pending = [null, null];
+          app.ai.lastRound = null;
+          app.ai.winnerSeat = null;
+          app.ai.aiAction = null;
+          app.ai.aiPlan = null;
+          resetLocalUi();
+          prepareAiTurn(app.ai);
+          render();
+        }
+        return;
+      case 'ai-again':
+        if (app.ai) startAiGame();
+        return;
+      case 'ai-change':
+        if (app.ai) {
+          app.aiDifficulty = validAiDifficulty(app.ai.difficulty);
+          storeSet('dabao.ai.difficulty', app.aiDifficulty);
+          clearAiTimer();
+          app.ai = null;
+          app.screen = 'ai-setup';
+          resetLocalUi();
+          render();
+        }
+        return;
+      case 'ask-reset-ai-profile':
+        app.modal = { type: 'confirm-reset-ai' };
+        renderModal();
+        return;
+      case 'do-reset-ai-profile':
+        app.modal = null;
+        renderModal();
+        app.aiProfile = AI.freshProfile();
+        storeSet('dabao.ai.profile.v1', '');
+        if (app.screen === 'ai-setup') render();
+        toast('AI 读招档案已清空。', 'success');
+        return;
       case 'go-home':
+        clearAiTimer();
+        app.ai = null;
         app.local = null;
         app.screen = 'home';
         render();
@@ -1528,6 +1950,7 @@
 
   document.addEventListener('change', function (ev) {
     if (ev.target && ev.target.id === 'nicknameInput') captureNameFromInput();
+    if (ev.target && ev.target.id === 'aiPlayerName') captureAiName();
   });
 
   document.addEventListener('keydown', function (ev) {
@@ -1548,6 +1971,9 @@
     } else if (t.id === 'localNameB' && ev.key === 'Enter') {
       ev.preventDefault();
       handleAction('start-local', t, ev);
+    } else if (t.id === 'aiPlayerName' && ev.key === 'Enter') {
+      ev.preventDefault();
+      handleAction('start-ai', t, ev);
     }
   });
 
@@ -1582,16 +2008,20 @@
   }
 
   function render() {
-    const nextBattle = app.screen === 'online' || app.screen === 'local-game';
-    document.body.classList.toggle('in-battle', nextBattle);
-
     if (app.screen === 'online' && !app.room) {
       app.screen = 'home';
     }
+    if (app.screen === 'ai-game' && !app.ai) {
+      app.screen = 'ai-setup';
+    }
+    const nextBattle = app.screen === 'online' || app.screen === 'local-game' || app.screen === 'ai-game';
+    document.body.classList.toggle('in-battle', nextBattle);
 
     if (app.screen === 'home') renderHome();
     else if (app.screen === 'local-setup') renderLocalSetup();
+    else if (app.screen === 'ai-setup') renderAiSetup();
     else if (app.screen === 'local-game') renderLocalGame();
+    else if (app.screen === 'ai-game') renderAiGame();
     else if (app.screen === 'online') renderOnline();
 
     if (app.lastScreen !== app.screen) {

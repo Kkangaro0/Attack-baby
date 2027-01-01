@@ -1,8 +1,8 @@
 {
   "name": "dabao-site",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "打堡 · 网站上传包 v0.2.0：支持 Node 联机的完整可玩网页游戏。",
+  "description": "打堡 · 网站上传包 v0.3.0：支持人机对战、本地同屏和 Node 联机的完整可玩网页游戏。",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

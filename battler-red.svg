@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 260" role="img" aria-label="赤焰汉堡">
+  <defs>
+    <linearGradient id="bun" x1="0" y1="0" x2=".55" y2="1">
+      <stop offset="0" stop-color="#fff3c4"/>
+      <stop offset=".48" stop-color="#f7c36d"/>
+      <stop offset="1" stop-color="#d48e43"/>
+    </linearGradient>
+    <linearGradient id="patty" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9b5d3d"/>
+      <stop offset="1" stop-color="#5e3222"/>
+    </linearGradient>
+    <linearGradient id="cheese" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffec8a"/>
+      <stop offset="1" stop-color="#f5ad38"/>
+    </linearGradient>
+    <linearGradient id="tomato" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff9072"/>
+      <stop offset="1" stop-color="#d6433a"/>
+    </linearGradient>
+    <linearGradient id="lettuce" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a3df68"/>
+      <stop offset="1" stop-color="#4fa44a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff8766"/>
+      <stop offset="1" stop-color="#c73a34"/>
+    </linearGradient>
+  </defs>
+
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="130" cy="244" rx="92" ry="11" fill="#21313a" opacity=".2"/>
+
+    <!-- 小旗 -->
+    <path d="M178 61 V15" fill="none" stroke="#5a3b28" stroke-width="5"/>
+    <path d="M180 16 L224 27 L180 41 Z" fill="url(#accent)" stroke="#3c2820" stroke-width="5"/>
+    <circle cx="194" cy="28" r="3.6" fill="#fff0c8"/>
+
+    <!-- 下层面包 -->
+    <path d="M56 203 Q56 193 66 193 H194 Q204 193 204 203 V208 Q204 238 172 242 H88 Q56 238 56 208 Z" fill="url(#bun)" stroke="#3c2820" stroke-width="7"/>
+    <path d="M72 213 Q75 229 97 233" fill="none" stroke="#fff3d2" stroke-width="5" opacity=".62"/>
+
+    <!-- 牛肉饼 -->
+    <path d="M57 171 Q40 171 38 188 Q36 206 58 208 H202 Q224 206 222 188 Q220 171 203 171 Z" fill="url(#patty)" stroke="#3c2820" stroke-width="7"/>
+    <path d="M70 181 Q82 178 95 181 M117 182 Q130 179 143 182 M163 181 Q176 178 189 181" fill="none" stroke="#482619" stroke-width="3" opacity=".48"/>
+    <path d="M58 177 Q74 174 92 176" fill="none" stroke="#d08e5d" stroke-width="4" opacity=".55"/>
+
+    <!-- 芝士 -->
+    <path d="M44 164 Q46 157 56 158 H204 Q214 157 216 164 V170 Q208 181 195 168 Q185 185 171 171 Q160 190 146 175 Q134 194 120 175 Q108 190 94 174 Q80 188 68 171 Q56 181 44 168 Z" fill="url(#cheese)" stroke="#3c2820" stroke-width="5"/>
+    <path d="M62 163 H198" fill="none" stroke="#fff3a9" stroke-width="3" opacity=".7"/>
+
+    <!-- 番茄 -->
+    <path d="M38 149 Q38 140 54 141 H206 Q222 140 222 149 V152 Q214 166 196 157 Q178 168 160 158 Q142 169 124 158 Q106 168 88 158 Q68 168 46 157 Q34 162 38 149 Z" fill="url(#tomato)" stroke="#3c2820" stroke-width="5"/>
+
+    <!-- 生菜 -->
+    <path d="M24 122 Q36 112 52 121 Q66 112 82 123 Q98 112 114 123 Q130 112 146 123 Q162 112 178 123 Q194 112 210 123 Q224 114 236 124 Q241 135 228 141 Q218 155 200 146 Q184 159 166 148 Q148 158 130 148 Q112 158 94 148 Q76 158 58 147 Q42 154 30 143 Q18 134 24 122 Z" fill="url(#lettuce)" stroke="#3c2820" stroke-width="5"/>
+    <path d="M60 133 Q72 138 84 133 M142 134 Q156 139 170 133 M198 133 Q206 136 214 131" fill="none" stroke="#2f7f40" stroke-width="3" opacity=".55"/>
+
+    <!-- 上层面包 -->
+    <path d="M32 111 C32 83 54 57 90 44 C102 39 116 36 130 36 C144 36 158 39 170 44 C206 57 228 83 228 111 C228 120 220 124 208 124 H52 C40 124 32 120 32 111 Z" fill="url(#bun)" stroke="#3c2820" stroke-width="7"/>
+    <path d="M44 111 Q130 130 216 111" fill="none" stroke="#c8833d" stroke-width="5" opacity=".3"/>
+    <path d="M60 88 Q70 64 98 52" fill="none" stroke="#fff5d0" stroke-width="7" opacity=".7"/>
+
+    <!-- 芝麻 -->
+    <g fill="#fff6dd" stroke="#b67a40" stroke-width="1.6">
+      <ellipse cx="84" cy="61" rx="8" ry="4" transform="rotate(-24 84 61)"/>
+      <ellipse cx="112" cy="51" rx="8" ry="4" transform="rotate(10 112 51)"/>
+      <ellipse cx="142" cy="52" rx="8" ry="4" transform="rotate(-12 142 52)"/>
+      <ellipse cx="171" cy="62" rx="8" ry="4" transform="rotate(26 171 62)"/>
+      <ellipse cx="58" cy="92" rx="7.5" ry="3.6" transform="rotate(-55 58 92)"/>
+      <ellipse cx="204" cy="91" rx="7.5" ry="3.6" transform="rotate(55 204 91)"/>
+    </g>
+
+    <!-- 小短手 -->
+    <ellipse cx="19" cy="166" rx="14" ry="19" fill="url(#bun)" stroke="#3c2820" stroke-width="6"/>
+    <ellipse cx="241" cy="166" rx="14" ry="19" fill="url(#bun)" stroke="#3c2820" stroke-width="6"/>
+    <path d="M12 166 H24 M11 173 H23 M13 180 H22" fill="none" stroke="#a06a3e" stroke-width="2.6" opacity=".55"/>
+    <path d="M236 166 H248 M237 173 H249 M238 180 H247" fill="none" stroke="#a06a3e" stroke-width="2.6" opacity=".55"/>
+
+    <!-- 表情 -->
+    <ellipse cx="102" cy="88" rx="15" ry="18" fill="#fffdf4" stroke="#3c2820" stroke-width="5"/>
+    <ellipse cx="158" cy="88" rx="15" ry="18" fill="#fffdf4" stroke="#3c2820" stroke-width="5"/>
+    <circle cx="106" cy="91" r="7.6" fill="#2e2329"/>
+    <circle cx="162" cy="91" r="7.6" fill="#2e2329"/>
+    <circle cx="109" cy="87" r="3" fill="#fff"/>
+    <circle cx="165" cy="87" r="3" fill="#fff"/>
+    <path d="M88 70 Q100 63 112 69" fill="none" stroke="#3c2820" stroke-width="5"/>
+    <path d="M148 69 Q160 63 172 70" fill="none" stroke="#3c2820" stroke-width="5"/>
+    <ellipse cx="79" cy="102" rx="9" ry="5" fill="#f48a75" opacity=".62"/>
+    <ellipse cx="181" cy="102" rx="9" ry="5" fill="#f48a75" opacity=".62"/>
+    <path d="M121 102 Q130 106 139 102 Q136 116 130 117 Q124 116 121 102 Z" fill="#81393a" stroke="#3c2820" stroke-width="4"/>
+    <path d="M126 112 Q130 108 134 112 Q130 115 126 112 Z" fill="#ff9a8d"/>
+  </g>
+</svg>
