@@ -18,7 +18,8 @@
   const PROFILE_VERSION = 1;
   const WIN_VALUE = 20;
   const POSITION_CAP = 5;
-  const LEARN_SPEED = 24;
+  // v0.3.1 三倍强化：读招档案最快 8 回合就能形成稳定判断（原 24 回合）。
+  const LEARN_SPEED = 8;
 
   const DIFFICULTIES = [
     {
@@ -29,7 +30,7 @@
       tagline: '随性试探 · 偶尔露破绽',
       description: '出招更随性，会边打边记你的习惯；适合先熟悉人机节奏。',
       params: {
-        epsilon: 0.34, temperature: 2.5, trust: 0.1, iterations: 28, safeMix: 0,
+        epsilon: 0.113, temperature: 0.83, trust: 0.1, iterations: 84, safeMix: 0,
         weights: { prior: 0.72, global: 0.24, context: 0, after: 0.04, pattern: 0 }
       }
     },
@@ -41,8 +42,8 @@
       tagline: '记住偏爱 · 开始针对',
       description: '会根据你常用的招式调整出招，也会攒物资、兑兵器。',
       params: {
-        epsilon: 0.15, temperature: 1.35, trust: 0.42, iterations: 100, safeMix: 0.22,
-        weights: { prior: 0.24, global: 0.26, context: 0.18, after: 0.24, pattern: 0.08 }
+        epsilon: 0.05, temperature: 0.45, trust: 0.5, iterations: 300, safeMix: 0.18,
+        weights: { prior: 0.2, global: 0.2, context: 0.15, after: 0.18, pattern: 0.06, recent: 0.15, afterAi: 0.06 }
       }
     },
     {
@@ -53,8 +54,8 @@
       tagline: '读前招 · 算局势',
       description: '结合你的上回合动作和当前物资预判，混合出招，少给破绽。',
       params: {
-        epsilon: 0.045, temperature: 0.66, trust: 0.68, iterations: 700, safeMix: 0.4,
-        weights: { prior: 0.1, global: 0.2, context: 0.24, after: 0.27, pattern: 0.19 }
+        epsilon: 0.015, temperature: 0.22, trust: 0.78, iterations: 2100, safeMix: 0.3,
+        weights: { prior: 0.08, global: 0.15, context: 0.2, after: 0.22, pattern: 0.15, recent: 0.12, afterAi: 0.08 }
       }
     },
     {
@@ -65,7 +66,7 @@
       tagline: '博弈计算 · 越打越准',
       description: '用混合策略防针对，再借连招预测持续反制——最难对付。',
       params: {
-        epsilon: 0.012, temperature: 0.36, trust: 0.86, iterations: 1400, safeMix: 0.28,
+        epsilon: 0.004, temperature: 0.12, trust: 0.93, iterations: 4200, safeMix: 0.28,
         weights: { prior: 0.05, global: 0.16, context: 0.26, after: 0.3, pattern: 0.23 }
       }
     }
@@ -104,6 +105,7 @@
       moves: {},
       contexts: {},
       after: {},
+      afterAi: {},
       patterns: {},
       updatedAt: 0
     };
@@ -200,6 +202,7 @@
       return /^t[1-4]\|b[0-3]\|s[0-3]\|g[0-3]\|i[01]$/.test(key);
     });
     out.after = sanitizeNested(raw.after, validActionKey);
+    out.afterAi = sanitizeNested(raw.afterAi, validActionKey);
     out.patterns = sanitizeNested(raw.patterns, function (key) {
       const parts = key.split('|');
       return parts.length === 2 && validActionKey(parts[0]) && validActionKey(parts[1]);
@@ -241,6 +244,10 @@
       halveMap(profile.after[group]);
       if (!Object.keys(profile.after[group]).length) delete profile.after[group];
     }
+    for (const group of Object.keys(profile.afterAi || {})) {
+      halveMap(profile.afterAi[group]);
+      if (!Object.keys(profile.afterAi[group]).length) delete profile.afterAi[group];
+    }
     for (const group of Object.keys(profile.patterns)) {
       halveMap(profile.patterns[group]);
       if (!Object.keys(profile.patterns[group]).length) delete profile.patterns[group];
@@ -250,6 +257,7 @@
   /*
    * 玩家出招后立刻调用：把这一回合的公开动作记入档案。
    * previousKeys 是本局此前玩家的出招 key（旧 -> 新），不包含本回合。
+   * previousAiKeys 是本局此前 AI 的出招 key，用来学习「我出招后玩家爱接什么」。
    * state 是出招前玩家的物资状态。
    */
   function recordPlayerMove(profile, input) {
@@ -261,6 +269,7 @@
     if (!profile.moves) profile.moves = {};
     if (!profile.contexts) profile.contexts = {};
     if (!profile.after) profile.after = {};
+    if (!profile.afterAi) profile.afterAi = {};
     if (!profile.patterns) profile.patterns = {};
 
     profile.rounds = Math.floor(safeCount(profile.rounds)) + 1;
@@ -274,6 +283,10 @@
     const prev2 = previous.length > 1 ? previous[previous.length - 2] : '';
     if (prev1) addNestedCount(profile.after, prev1, key);
     if (prev1 && prev2) addNestedCount(profile.patterns, prev2 + '|' + prev1, key);
+
+    const previousAi = Array.isArray(input.previousAiKeys) ? input.previousAiKeys.filter(validActionKey) : [];
+    const aiPrev1 = previousAi.length ? previousAi[previousAi.length - 1] : '';
+    if (aiPrev1) addNestedCount(profile.afterAi, aiPrev1, key);
 
     profile.updatedAt = Date.now();
     compressIfNeeded(profile);
@@ -354,6 +367,13 @@
     addSource(prev1 && safeProfile.after ? safeProfile.after[prev1] : null, w.after, 3);
     const patternKey = prev2 && prev1 ? prev2 + '|' + prev1 : '';
     addSource(patternKey && safeProfile.patterns ? safeProfile.patterns[patternKey] : null, w.pattern, 2.5);
+    const recent = previous.slice(-12);
+    const recentCounts = {};
+    for (const key of recent) recentCounts[key] = (recentCounts[key] || 0) + 1;
+    addSource(recentCounts, w.recent, 2.5);
+    const previousAi = Array.isArray(input.previousAiKeys) ? input.previousAiKeys.filter(validActionKey) : [];
+    const aiPrev1 = previousAi.length ? previousAi[previousAi.length - 1] : '';
+    addSource(aiPrev1 && safeProfile.afterAi ? safeProfile.afterAi[aiPrev1] : null, w.afterAi, 3);
 
     let probabilities = prior.map(function (p) { return priorTotal > 0 ? p * priorWeight / priorTotal : 0; });
     for (const source of sources) {
@@ -518,6 +538,7 @@
       state: input.playerState,
       turn: input.turn,
       previousKeys: input.previousKeys,
+      previousAiKeys: input.previousAiKeys,
       difficulty: diff.id
     });
 
@@ -669,6 +690,7 @@
 
   return {
     VERSION: PROFILE_VERSION,
+    LEARN_SPEED: LEARN_SPEED,
     DIFFICULTIES: DIFFICULTIES,
     getDifficulty: getDifficulty,
     freshProfile: freshProfile,
